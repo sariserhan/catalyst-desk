@@ -3,7 +3,8 @@ import { etDate, marketState } from "@/domain/time";
 import { preferred } from "@/domain/measures";
 import { SECTOR_ETF } from "@/engine/apply";
 import type { Filter } from "@/domain/search";
-import { loadSessions } from "@/engine/market";
+import { loadSessions, loadSplits, onNewBasis } from "@/engine/market";
+import { outlook } from "@/domain/outlook";
 import { ready, recordTransfer, type Db } from "./db";
 import { brief, stored } from "@/runner/analyst";
 import { env } from "./env";
@@ -144,6 +145,24 @@ export async function response(sql: Db, c: Pick<Card, "instrument_id" | "symbol"
   });
   // Without a price for the stock itself there is nothing to compare.
   return made[0]!.points.length > 1 ? made.filter((m) => m.points.length > 1) : [];
+}
+/** The range for the next five sessions. Nothing is shown when the latest close is missing or a split is unresolved. */
+export async function ahead(sql: Db, instrumentId: string, now: Date) {
+  const sessions = await loadSessions(sql, now),
+    last = sessions.filter((s) => s.closeAt <= now).at(-1)?.date,
+    next = sessions.filter((s) => last && s.date > last).map((s) => s.date);
+  if (!last) return null;
+  const from = etDate(new Date(+now - 170 * 86_400_000)),
+    [r] = await sql<{ bars: [string, number, number, number, number, number][] }[]>`
+      select jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars from desk.daily_bars
+      where instrument_id = ${instrumentId} and session_date between ${from} and ${last} and available_at <= ${now} and not imported and adjustment = 'split' group by feed order by max(session_date) desc, feed limit 1`,
+    [open] =
+      await sql`select 1 from desk.corporate_actions where instrument_id = ${instrumentId} and not resolved and available_at <= ${now} and ex_date between ${from} and ${etDate(now)} limit 1`;
+  if (!r || open) return null;
+  const raw = r.bars.map(([date, o, high, low, close, volume]) => ({ date, open: o, high, low, close, volume })),
+    bars = (await onNewBasis(sql, now, from, await loadSplits(sql, now), new Map([[instrumentId, raw]]))).get(instrumentId)!,
+    o = bars.at(-1)?.date === last ? outlook(bars, next) : null;
+  return o && { o, past: bars.slice(-20).map((b) => ({ date: b.date, close: b.close })) };
 }
 export async function fit(sql: Db, issuerId: string, instrumentId: string, now: Date) {
   const [r] = await sql<

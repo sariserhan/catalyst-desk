@@ -55,7 +55,21 @@ export const withoutLinks = (s: string) =>
     .replace(/\bwww\.\S+/gi, " ")
     .replace(/(?<![\w@])[\w-]+(?:\.[\w-]+)+\/\S*/g, " ");
 /** A former name says what a company used to be called. The company that has a similar name today is someone else. */
-const FORMER = /\b(?:formerly|previously)(?: known as| called| named)?(?: [A-Z][\w&.'’-]*){1,5}/g;
+const FORMER = /\b(?:[Ff]ormerly|[Pp]reviously)(?: known as| called| named| with| at| of)?(?: [A-Z][\w&.'’-]*){1,5}/g;
+/** "Former Acme executive joins Beta" is about Beta. */
+const ALUMNI =
+  /\b(?:[Ff]ormer|[Ee]x)[ -](?:[A-Z][\w&.'’-]*\s+){1,4}?(?=(?:[Ee]xecutive|[Cc]hief|C[EFOT]O|[Pp]resident|VP|[Dd]irector|[Oo]fficial|[Ee]mployee|[Ee]ngineer|[Vv]eteran|[Hh]ead|[Ll]eader|[Mm]anager|[Ss]cientist|[Rr]esearcher)\b)/g;
+/** The outlet that published a story is not its subject. Its own news names it in another way, such as "New York Times Co. reports results". */
+const OUTLETS = "(?:The )?(?:New York Times|Thomson Reuters|Nasdaq|Yahoo|USA Today|Gannett|Morningstar)",
+  CREDIT = new RegExp(
+    `(?:\\s[-–—|]\\s*|\\b(?:via|[Aa]ccording to|[Rr]eported by|[Ss]ource:)\\s+)${OUTLETS}(?=\\s*(?:$|[.,;)]?\\s+(?:https?:|www\\.|[\\w-]+\\.com)|[.,;)]))`,
+    "g",
+  );
+/** The rules read English. Text mostly in another script would only be matched by the stray names in it. */
+export function readable(text: string): boolean {
+  const letters = text.match(/\p{L}/gu) ?? [];
+  return letters.filter((c) => !/\p{Script=Latin}/u.test(c)).length <= letters.length * 0.2;
+}
 export function canonicalUrl(raw: string): string {
   const u = new URL(raw);
   u.hash = "";
@@ -90,16 +104,20 @@ export interface Match {
 export function subjectsOf(title: string, body: string, aliases: AliasRow[], eventHeadline: boolean, about: string[] = []): Match[] {
   const all = matchIssuers(`${title}. ${body}`, aliases, about),
     named = new Set(matchIssuers(title, aliases, about).map((m) => m.issuerId));
-  return all.filter((m) => named.has(m.issuerId) || ["cashtag", "exchange symbol"].includes(m.method) || (!named.size && eventHeadline));
+  // A company the headline mentions only as somebody's past, or as the outlet, is not made the subject by the text below it.
+  const passing = new Set(matchIssuers(title, aliases, about, true).flatMap((m) => (named.has(m.issuerId) ? [] : [m.issuerId])));
+  return all
+    .filter((m) => !passing.has(m.issuerId))
+    .filter((m) => named.has(m.issuerId) || ["cashtag", "exchange symbol"].includes(m.method) || (!named.size && eventHeadline));
 }
 const set = (it: Iterable<RegExpMatchArray>) => new Set([...it].map((m) => norm(m[1]!)));
 /**
  * Bare ticker words never match. A long or multi-word name stands on its own. A short name, or one that is an everyday word,
  * needs its own ticker beside it, a company suffix, or a provider that filed the story under that ticker (`about`). Otherwise it waits for review.
  */
-export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] = []): Match[] {
-  const text = withoutLinks(raw).replace(FORMER, " "),
-    tags = set(text.matchAll(/(?<![\w$])\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)(?![\w$])/g)),
+export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] = [], asWritten = false): Match[] {
+  const text = asWritten ? withoutLinks(raw) : withoutLinks(raw.replace(CREDIT, " ")).replace(FORMER, " ").replace(ALUMNI, " "),
+    tags = set(text.matchAll(/(?<![\w$])\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)(?![\w$]|\.\w)/g)),
     listed = set(text.matchAll(/\((?:NASDAQ|NYSE|Nasdaq)(?:GS|GM|CM)?\s*:\s*([A-Z.]{1,6})\)/g)),
     beside = set(text.matchAll(/\(([A-Z]{1,5}(?:\.[A-Z])?)\)/g)),
     filed = new Set(about.map(norm)),
@@ -135,6 +153,7 @@ const MARKET =
 const SHOPPING = /(#ad\b|\b(?:coupon|promo code|back in stock|restock|% off|affiliate|free shipping|add to cart)\b)/i;
 /** Public posts mention brands all day. A name counts only beside market language, unless the owner chose the account. */
 export function socialMatches(raw: string, aliases: AliasRow[], chosen = false): Match[] {
+  if (!chosen && !readable(withoutLinks(raw))) return [];
   const linked = matchIssuers(raw, aliases).filter((m) => m.status === "linked"),
     text = withoutLinks(raw),
     coin = new Set(aliases.filter((a) => a.kind === "symbol" && COINS.has(a.norm)).map((a) => a.issuerId)),

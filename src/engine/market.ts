@@ -61,7 +61,7 @@ export async function loadSplits(sql: Q, now: Date): Promise<Split[]> {
     >`select instrument_id as "instrumentId", ex_date::text as "exDate", ratio::float from desk.corporate_actions where kind = 'split' and resolved and available_at <= ${now} and ex_date <= ${etDate(now)}`),
   ];
 }
-async function onNewBasis(sql: Q, now: Date, from: string, splits: Split[], bars: Map<string, Bar[]>): Promise<Map<string, Bar[]>> {
+export async function onNewBasis(sql: Q, now: Date, from: string, splits: Split[], bars: Map<string, Bar[]>): Promise<Map<string, Bar[]>> {
   if (!splits.length) return bars;
   const stored = await sql<
     { id: string; d: string; at: Date }[]

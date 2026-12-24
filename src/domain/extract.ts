@@ -72,10 +72,16 @@ export interface ExtractContext {
 
 /** Market-size reports and shareholder-suit adverts name companies without reporting anything about them. */
 const NOISE =
-  /\b(market (?:size|share|research|reports?|analysis|forecasts?|outlook)\b|(?:market|industry)\b.{0,40}\b(?:to (?:reach|hit|surpass|grow|exceed)|forecast to|worth|valued)\b|CAGR|key players|global strategic business report|class action|shareholder alert|deadline alert|law (?:firm|offices)|investors? (?:who|with) (?:lost|losses|suffered))/i;
+  /\b(market (?:size|share|research|reports?|analysis|forecasts?|outlook)\b|(?:market|industry)\b.{0,40}\b(?:to (?:reach|hit|surpass|grow|exceed)|forecast to|worth|valued)\b|CAGR|key players|global strategic business report|class action|shareholder alert|deadline alert|law (?:firm|offices)|token(?:ized|ised) (?:stock|shares)|investors? (?:who|with) (?:lost|losses|suffered))/i;
 /** Opinion, recaps and questions discuss old news. The event itself arrives in its own headline. */
 const COMMENTARY =
-  /(\?\s*$|\?\s+(?:here|what|why|take)|^(?:why|how|is|are|should|can|could|will|what|where|do|does|here['’]s|\d+ (?:[\w-]+ )?(?:ETFs?|stocks?|reasons?|things|ways|takeaways))\b|\bhere['’]s (?:what|why|how)\b|\bhinges on\b|\bsince (?:its |the )?last earnings\b|\bpre-earnings\b|\bshould you buy\b|\btake profits\b|\bstock to (?:buy|watch)\b|\b(?:top|best) (?:stocks?|research|picks?)\b|\bstocks to (?:buy|watch)\b|\blooking beyond\b|\bif they looked\b|\bdeal math\b|\bbull(?:ish)? case\b|\bbear(?:ish)? case\b|\bversus\b|\bvs\.? |\bresults analysis\b|\bcould be a\b|\b(?:insider )?buying and selling reveals\b|\((?:rating )?(?:up|down)grade\)|\brisks? remains?\b|^[‘“"'].+[’”"],? says\b|\b(?:shares|stock) (?:soared|jumped|surged|rose|climbed|fell|dropped|slid) (?:following|after)\b)/i;
+  /(\?\s*$|\?\s+(?:here|what|why|take)|^(?:why|how|is|are|should|can|could|will|what|where|do|does|here['’]s|\d+ (?:[\w-]+ )?(?:ETFs?|stocks?|reasons?|things|ways|takeaways|beneficiaries|winners|losers|companies|names))\b|\blater said\b|\bhere['’]s (?:what|why|how)\b|\bhinges on\b|\bsince (?:its |the )?last earnings\b|\bpre-earnings\b|\bshould you buy\b|\btake profits\b|\bstock to (?:buy|watch)\b|\b(?:top|best) (?:stocks?|research|picks?)\b|\bstocks to (?:buy|watch)\b|\blooking beyond\b|\bif they looked\b|\bdeal math\b|\bbull(?:ish)? case\b|\bbear(?:ish)? case\b|\bversus\b|\bvs\.? |\bresults analysis\b|\bcould be a\b|\b(?:insider )?buying and selling reveals\b|\((?:rating )?(?:up|down)grade\)|\brisks? remains?\b|^[‘“"'].+[’”"],? says\b|\b(?:shares|stock) (?:soared|jumped|surged|rose|climbed|fell|dropped|slid) (?:following|after)\b)/i;
+/** An analyst's rating is an opinion about the company. */
+const RATING =
+  /(\b(?:price targets?|(?:up|down)graded? to|initiat\w+ (?:at|coverage))\b|^(?:Raymond James|Goldman(?: Sachs)?|Morgan Stanley|J\.?P\.? ?Morgan|Citi(?:group)?|Barclays|UBS|Jefferies|Evercore(?: ISI)?|Wells Fargo|BofA|Bank of America|Deutsche Bank|Piper Sandler|Oppenheimer|Needham|Stifel|KeyBanc|Bernstein|Wedbush|Mizuho|TD Cowen|HSBC|RBC(?: Capital)?|BMO(?: Capital)?|Truist|Baird|Loop Capital|Citizens|Argus) (?:lifts|cuts|upgrades|downgrades|raises|lowers|starts|initiates|reiterates|maintains|boosts|trims)\b|\bsays (?:[\w.]+ ){0,4}(?:analyst|ISI|strategist)\b)/i;
+/** A date is announced here. The results come later. */
+const DATE_ONLY =
+  /\b(?:(?:earnings|results|release|conference call) (?:release )?date|sets? date for|to (?:host|hold|webcast) (?:[\w-]+ ){0,6}(?:call|webcast))\b/i;
 /** Several unrelated stories in one post or headline. Each has its own source. */
 const ROUNDUP = /(\(podcast\)|\bpodcast:|\b(?:news|morning|daily|weekly|market) (?:round-?up|wrap|recap|brief(?:ing)?)\b|\bheadlines:)/i;
 /** A track record or a trading screen describes the past. */
@@ -87,17 +93,22 @@ const HAPPENED =
   /\b(announc(?:es|ed)|agree[sd] (?:\w+ ){0,4}to|signs|signed|awarded|wins|won|files|filed|prices|priced|completes|completed|acquires|to acquire|FDA (?:approves|approved|clears|cleared|accepts|accepted|rejects|rejected)|reports (?:Q[1-4]|(?:first|second|third|fourth)|earnings|results|quarterly)|resigns|resigned|appoints|appointed|raises|raised|cuts|launches|launched)\b/i;
 /** Earnings are an event when results are out or due, not whenever the word appears. */
 const RESULTS =
-  /\b(reports?|reported|reporting|posts?|posted|announc\w+|releas\w+|delivers?|delivered|beats?|miss(?:es|ed)?|tops?|topped|results|rises?|rose|falls?|fell|jumps?|jumped|surges?|surged|drops?|dropped|climbs?|climbed|grows?|grew|swings?|exceeds?|exceeded)\b/i;
+  /\b(reports?|reported|reporting|posts?|posted|announc\w+|releas\w+|delivers|delivered|beats?|miss(?:es|ed)?|tops?|topped|results|rises?|rose|falls?|fell|jumps?|jumped|surges?|surged|drops?|dropped|climbs?|climbed|grows?|grew|swings?|exceeds?|exceeded)\b/i;
 /** A launch mentioned only as the time before or after something else. */
 const PASSING_LAUNCH = /\b(?:following|after|before|ahead of|since|despite|upcoming)(?: [\w-]+){0,3} launch(?:es)?\b|\blaunch (?:cycle|date|window|pad)\b/gi;
-function reportsNothing(title: string, scope: string, family: string, tier: Tier): boolean {
-  if (NOISE.test(title) || ROUNDUP.test(title) || STATISTIC.test(title)) return true;
+function reportsNothing(title: string, body: string, scope: string, family: string, tier: Tier): boolean {
+  if (NOISE.test(title) || ROUNDUP.test(title) || STATISTIC.test(title) || DATE_ONLY.test(title)) return true;
+  if (RATING.test(title)) return true;
+  // A fund's letter to its investors looks back at the quarter.
+  if (tier === "accountable" && /\binvestor letter\b/i.test(body)) return true;
+  if (tier === "social" && family === "regulatory" && !HAPPENED.test(scope)) return true;
   if (tier === "accountable" ? COMMENTARY.test(title) : THESIS.test(scope) && !HAPPENED.test(scope)) return true;
   return (family === "earnings" && !RESULTS.test(scope)) || (family === "product" && familyOf(scope.replace(PASSING_LAUNCH, " ")) === "other");
 }
 /** The step a regulator or a trial has reached. */
 const STEPS: [string, RegExp][] = [
   ["setback", /\b(complete response letter|reject(?:s|ed)|refus(?:es|ed)|clinical hold|declines? to approve)\b/i],
+  ["trial", /\b(?:(?:met|meets?|misse[sd]|fail\w*) (?:[\w-]+ ){0,4}endpoints?|trial data|topline)\b/i],
   ["review", /\b(accept(?:s|ed)|priority review|(?:begins?|starts?|opens?) (?:\w+ )?review|under review)\b/i],
   ["approval", /\b(approv(?:es|ed|al)|clears|cleared|clearance)\b/i],
 ];
@@ -131,6 +142,12 @@ export function sameStep(a: Told, b: Told, issuer: string): boolean {
 }
 /** The company being bought, when the headline states it. It keeps one deal from becoming several events. */
 export function dealTarget(title: string): string | null {
+  // "Acme to be acquired by Beta" and "Acme stock soars on Beta acquisition deal" name the target first.
+  const passive =
+    /^((?:[A-Z][\w&.'’-]*\s){1,4}?)(?:(?:[Tt]o [Bb]e|[Aa]grees [Tt]o [Bb]e|[Ii]s [Bb]eing) (?:[Aa]cquired|[Bb]ought|[Tt]aken [Pp]rivate)\b|(?:[Ss]tock|[Ss]hares|[Uu]nits) (?:[Ss]oars?|[Jj]umps?|[Ss]urges?|[Rr]ises?|[Cc]limbs?|[Rr]ockets?) (?:[Oo]n|[Aa]fter) .*\b(?:acquisition|takeover|buyout)\b)/.exec(
+      title,
+    );
+  if (passive) return passive[1]!.trim();
   const m =
     /\b(?:[Aa]cquires?|ACQUIRES?|[Aa]cquiring|[Aa]cquisition [Oo]f|[Bb]uys|[Tt]o [Bb]uy|[Mm]erges? [Ww]ith|[Mm]erger [Ww]ith|[Tt]akeover [Oo]f)\s+((?:[A-Z][\w&’'-]*(?:\.[a-z]{2,3}\b)?\s?){1,4})/.exec(
       title,
@@ -148,7 +165,7 @@ export function extract(title: string, body: string, ctx: ExtractContext): Extra
     scope = ctx.formType || ctx.tier === "social" || ctx.tier === "owner" ? text : title,
     denial = DENIAL.test(scope);
   let family = familyOf(scope);
-  if (!ctx.formType && ["accountable", "social"].includes(ctx.tier) && reportsNothing(title, scope, family, ctx.tier)) family = "other";
+  if (!ctx.formType && ["accountable", "social"].includes(ctx.tier) && reportsNothing(title, body, scope, family, ctx.tier)) family = "other";
   if (ctx.insiderCode || ctx.formType === "4") family = "insider";
   if (/^(S-3|S-1|424B)/.test(ctx.formType ?? "")) family = "financing";
   const neg = NEGATIVE.test(scope),

@@ -24,7 +24,7 @@ Checked against official pages and live responses on **2026-12-24**. This is a p
 - X and Reddit coverage is partial. A count is not a post. When Adanos supplies extracts, up to three are shown for private reading, without user names, and they never affect a score. Buttons open native X and Reddit searches in your browser.
 - Current quotes are from one exchange (IEX). Their spread can differ from the national best price.
 - Short or everyday company names (Apple, Target, Universal) are matched only beside their ticker, a company suffix, or a provider's own ticker label. Some real mentions are missed or wait under "Needs your review".
-- Market-size reports, law-firm notices, opinion pieces, investment cases, news roundups and questions are stored but do not become events.
+- Market-size reports, law-firm notices, opinion pieces, analyst ratings, fund letters, investment cases, news roundups and questions are stored but do not become events.
 - Headlines about the same regulatory step join one event when they share a product or partner. A company's routine Form 4 filings (grants, exercises, sales) also join one event. An open-market purchase always stays separate.
 - Sectors come from SEC industry codes, which are broad and sometimes old. A company without a code has no sector.
 - Market value is Finnhub's figure. It is shown as unavailable when it is missing, not in dollars or more than 14 days old.

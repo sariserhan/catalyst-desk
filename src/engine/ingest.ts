@@ -178,7 +178,7 @@ export async function relink(sql: Db, documentId: string, from: string | null, t
   });
 }
 /** Raise this when identity or extraction rules change, so stored documents are read again once. */
-export const MATCHING = 5;
+export const MATCHING = 7;
 /**
  * Reads recent news and posts again under the current matching rules. Nothing is deleted: a wrong link is marked rejected,
  * and an event left without support is superseded with the reason. Links made by the owner or by a filing are never touched.
@@ -221,7 +221,9 @@ export async function recheckMatches(sql: Db, now: Date): Promise<{ dropped: num
       fresh.set(d.id, m);
       const had = new Map((d.links ?? []).map((l) => [l.issuer, l]));
       for (const [issuer, l] of had) {
-        if (["owner", "name and ticker"].includes(l.method) || l.status === "rejected") continue;
+        if (l.method === "owner" || l.status === "rejected") continue;
+        // The provider's ticker settled this name. It stands for as long as the headline still names the company.
+        if (l.method === "name and ticker" && m.some((x) => x.issuerId === issuer)) continue;
         const to = m.find((x) => x.issuerId === issuer)?.status ?? "rejected";
         if (to === l.status) continue;
         await tx`update desk.document_issuers set status = ${to} where document_id = ${d.id} and issuer_id = ${issuer}`;
@@ -237,8 +239,7 @@ export async function recheckMatches(sql: Db, now: Date): Promise<{ dropped: num
     const byId = new Map(docs.map((d) => [d.id, d])),
       events = await tx<
         { id: string; issuer_id: string; family: string; stage: string; docs: string[] }[]
-      >`select e.id, e.issuer_id, e.family, e.stage, array_agg(c.document_id::text order by c.id) docs from desk.events e join desk.claims c on c.event_id = e.id where e.stage <> 'superseded' group by e.id order by e.id`,
-      deals = new Map<string, string>();
+      >`select e.id, e.issuer_id, e.family, e.stage, array_agg(c.document_id::text order by c.id) docs from desk.events e join desk.claims c on c.event_id = e.id where e.stage <> 'superseded' group by e.id order by e.id`;
     for (const e of events) {
       // Any document outside this pass, such as a filing or an owner's note, keeps the event.
       const held = e.docs.every((id) => byId.has(id)),
@@ -247,23 +248,18 @@ export async function recheckMatches(sql: Db, now: Date): Promise<{ dropped: num
           if (!d) return true;
           const [link] = [d.links?.find((l) => l.issuer === e.issuer_id)],
             still =
-              link?.method === "owner" || link?.method === "name and ticker" || fresh.get(id)!.some((m) => m.issuerId === e.issuer_id && m.status === "linked");
+              link?.method === "owner" ||
+              fresh.get(id)!.some((m) => m.issuerId === e.issuer_id && (m.status === "linked" || link?.method === "name and ticker"));
           return still && extract(d.title, d.excerpt, { tier: d.tier }).family === e.family;
         }),
-        target = e.family === "merger" && held ? dealTarget(byId.get(e.docs[0]!)!.title) : null,
-        key = target && `${e.issuer_id}|${companyKey(target)}`,
-        first = key ? deals.get(key) : undefined;
-      if (standing.length && !first) {
-        if (key) {
-          deals.set(key, e.id);
-          await tx`update desk.events set counterparty = coalesce(counterparty, ${target}) where id = ${e.id}`;
-        }
+        target = e.family === "merger" && held ? dealTarget(byId.get(e.docs[0]!)!.title) : null;
+      if (standing.length) {
+        if (target) await tx`update desk.events set counterparty = coalesce(counterparty, ${target}) where id = ${e.id}`;
         continue;
       }
       await tx`update desk.events set stage = 'superseded' where id = ${e.id}`;
-      await tx`insert into desk.event_transitions (event_id, from_stage, to_stage, cause, at) values (${e.id}, ${e.stage}, 'superseded', ${first ? `same deal as event ${first}` : "not about this company, or not news, under the current matching rules"}, ${now})`;
+      await tx`insert into desk.event_transitions (event_id, from_stage, to_stage, cause, at) values (${e.id}, ${e.stage}, 'superseded', 'not about this company, or not news, under the current matching rules', ${now})`;
       out.withdrawn++;
-      if (first) for (const id of standing) add.push([byId.get(id)!, e.issuer_id]);
     }
     for (const [d, issuer] of add) {
       if (d.published_at && +now - +d.published_at > 72 * HOUR) continue;
@@ -286,14 +282,29 @@ export async function recheckMatches(sql: Db, now: Date): Promise<{ dropped: num
 }
 /** Joins stored events that the arrival rules would now keep as one. The best supported one stays and is not marked as fresh, so an old story does not look new. */
 async function foldRepeats(tx: Tx, now: Date): Promise<number> {
-  const rows = await tx<{ id: string; issuer_id: string; issuer: string; family: string; stage: Stage; at: Date; told: Told[]; routine: boolean }[]>`
-      select e.id, e.issuer_id, s.name issuer, e.family, e.stage, e.first_detected_at at, jsonb_agg(jsonb_build_object('title', o.title, 'body', o.excerpt) order by c.id) told, bool_and(o.form_type = '4' and c.facts->>'insiderCode' is distinct from 'P') is true routine
+  const rows = await tx<
+      {
+        id: string;
+        issuer_id: string;
+        issuer: string;
+        family: string;
+        stage: Stage;
+        at: Date;
+        told: Told[];
+        routine: boolean;
+        counterparty: string | null;
+        party: string | null;
+      }[]
+    >`
+      select e.id, e.issuer_id, s.name issuer, e.family, e.stage, e.counterparty, null party, e.first_detected_at at, jsonb_agg(jsonb_build_object('title', o.title, 'body', o.excerpt) order by c.id) told, bool_and(o.form_type = '4' and c.facts->>'insiderCode' is distinct from 'P') is true routine
       from desk.events e join desk.issuers s on s.id = e.issuer_id join desk.claims c on c.event_id = e.id join desk.documents o on o.id = c.document_id
-      where e.family in ('regulatory','insider') and e.stage in ('unverified','reported','confirmed') and e.first_detected_at > ${new Date(+now - 15 * 24 * HOUR)}
+      where e.family in ('regulatory','insider','merger') and e.stage in ('unverified','reported','confirmed') and e.first_detected_at > ${new Date(+now - 15 * 24 * HOUR)}
       group by e.id, s.name order by array_position(array['confirmed','reported','unverified'], e.stage), e.id`,
     kept: (typeof rows)[number][] = [];
   let folded = 0;
   for (const e of rows) {
+    const target = e.family === "merger" ? (e.counterparty ?? dealTarget(e.told[0]!.title)) : null;
+    e.party = target ? companyKey(target) : null;
     const first = kept.find(
       (k) =>
         k.issuer_id === e.issuer_id &&
@@ -302,7 +313,9 @@ async function foldRepeats(tx: Tx, now: Date): Promise<number> {
         (k.stage === e.stage || k.stage !== "confirmed") &&
         (e.family === "insider"
           ? k.routine && e.routine
-          : Math.abs(+e.at - +k.at) < 5 * 24 * HOUR && k.told.some((a) => e.told.some((b) => sameStep(a, b, e.issuer)))),
+          : e.family === "merger"
+            ? k.party !== null && k.party === e.party
+            : Math.abs(+e.at - +k.at) < 5 * 24 * HOUR && k.told.some((a) => e.told.some((b) => sameStep(a, b, e.issuer)))),
     );
     if (!first) {
       kept.push(e);
@@ -316,7 +329,7 @@ async function foldRepeats(tx: Tx, now: Date): Promise<number> {
       select n.id, v.document_id, v.origin_group_id, v.stance, case when exists (select 1 from desk.evidence w join desk.claims k on k.id = w.claim_id where k.event_id = ${first.id} and w.origin_group_id = v.origin_group_id) then 'repeat' else 'unknown' end, ${now}
       from desk.evidence v join desk.claims c on c.id = v.claim_id join desk.claims n on n.event_id = ${first.id} and n.document_id = c.document_id where c.event_id = ${e.id} order by v.id on conflict do nothing`;
     await tx`update desk.events set stage = 'superseded' where id = ${e.id}`;
-    await tx`insert into desk.event_transitions (event_id, from_stage, to_stage, cause, at) values (${e.id}, ${e.stage}, 'superseded', ${`same news as event ${first.id}`}, ${now})`;
+    await tx`insert into desk.event_transitions (event_id, from_stage, to_stage, cause, at) values (${e.id}, ${e.stage}, 'superseded', ${`${e.family === "merger" ? "same deal" : "same news"} as event ${first.id}`}, ${now})`;
     folded++;
   }
   // What was just joined may connect to one compared earlier.

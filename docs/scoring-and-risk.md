@@ -48,6 +48,15 @@ If the answer is malformed, late or has nothing left, the rules-based explanatio
 
 Among eligible stocks, the anchor list starts with those whose typical day is 1.5% to 6%, and moves known market values of $2 billion or less to the back. These are preferences. They never make a stock eligible, block one or change a score, and an unknown market value counts neither way.
 
+## The range for the next five sessions
+
+The event page shows how far the stock might move, never which way. It is not used by the scores, the gates or the paper plan.
+
+- **Method.** The stock's typical daily move over its last 60 sessions, with recent sessions counting most, widened for each session ahead. It starts from the last completed close and reads neither the news nor today's quotes.
+- **Confidence in the range.** On December 24, 2026 the method was fitted on the earlier half of about five months of prices for 1,202 eligible stocks, then checked on the later half. The 80% range held 84% of five-session moves and the 50% range held 52%. The page also counts how often it held for that stock. Those periods overlap, so they are fewer separate tests than they look.
+- **Confidence in direction.** None. Over 12 separate weeks, moves of the past 1, 5, 20 and 40 sessions matched the direction of the next five 52%, 46%, 46% and 45% of the time. That is not distinguishable from chance.
+- **Limits.** Five months is one market mood. Earnings, trial results and buyout offers cause moves far outside any such range. The page says so when a known date falls inside the five sessions.
+
 ## The paper plan
 
 - Risk per share is 0.75 × N × ask. The stop is that far below. The target is twice that above, or the nearest earlier swing high if closer.

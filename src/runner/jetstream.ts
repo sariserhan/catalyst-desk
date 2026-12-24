@@ -15,6 +15,8 @@ const event = z.object({
     record: z
       .object({
         text: z.string().max(5000).default(""),
+        createdAt: z.string().optional(),
+        langs: z.array(z.string()).optional().catch(undefined),
         embed: z
           .object({ external: z.object({ uri: z.string() }).optional() })
           .loose()
@@ -32,11 +34,26 @@ export function parsePost(frame: string): Post | null {
     return null;
   }
 }
+const BASE32 = "234567abcdefghijklmnopqrstuvwxyz";
+/** When a post was written. Its key holds the time. An imported or edited post reaches the stream long after that. */
+export function writtenAt(p: Post): Date | null {
+  if (/^[2-7a-j][2-7a-z]{12}$/.test(p.rkey)) {
+    let n = 0n;
+    for (const c of p.rkey) n = n * 32n + BigInt(BASE32.indexOf(c));
+    return new Date(Number((n >> 10n) / 1000n));
+  }
+  const at = Date.parse(p.record?.createdAt ?? "");
+  return Number.isNaN(at) ? null : new Date(at);
+}
 /** Runs before anything is stored. Only clear company matches pass. Accounts the owner chose may name a company without market language. */
 export function relevant(p: Post, aliases: AliasRow[], chosen: ReadonlySet<string> = new Set()): DocumentInput | null {
   const externalId = `${p.did}/${p.rkey}`,
     base = { externalId, excerpt: "", url: null, publishedAt: null, publishedDate: null, tz: null };
   if (p.operation === "delete") return { ...base, title: "", deleted: true };
+  const at = writtenAt(p),
+    langs = p.record?.langs;
+  if (at && Date.parse(p.time) - +at > 24 * 3600_000) return null;
+  if (langs?.length && !langs.some((l) => /^en\b/i.test(l)) && !chosen.has(p.did)) return null;
   const text = plain(p.record?.text, 300),
     linked = socialMatches(text, aliases, chosen.has(p.did));
   if (!linked.length || linked.length > 3) return null;

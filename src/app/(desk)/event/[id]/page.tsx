@@ -3,13 +3,14 @@ import { ActionForm } from "@/components/client";
 import { Lead, PaperPreview, Scores, Watch } from "@/components/card";
 import { LocalAnalysis } from "@/components/analysis";
 import { Lines, PriceChart } from "@/components/charts";
+import { OutlookChart } from "@/components/outlook";
 import { big, dateTime, pct, plainDay, TIER, time, usd, words } from "@/components/format";
 import { Facts, Out, Section, StageTag, StateTag, Tag } from "@/components/ui";
 import { annotate, correctCompany, refreshEvent, relationship } from "@/server/actions";
 import { ready } from "@/server/db";
 import { env } from "@/server/env";
 import { modelReady } from "@/server/local-model";
-import { appNow, card, chart, eventDetail, fit, position, response } from "@/server/queries";
+import { ahead, appNow, card, chart, eventDetail, fit, position, response } from "@/server/queries";
 export default async function Event({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^\d{1,18}$/.test(id)) notFound();
@@ -20,12 +21,13 @@ export default async function Event({ params }: { params: Promise<{ id: string }
   const model = modelReady(env()) ? env().OLLAMA_MODEL! : null;
   const since = c.first_public_at ?? c.first_detected_at,
     range = (x: number) => `${(x * 100).toFixed(1)}%`;
-  const [d, points, held, moves, suits] = await Promise.all([
+  const [d, points, held, moves, suits, range5] = await Promise.all([
       eventDetail(sql, now, c, model),
       chart(sql, c.instrument_id, now, since),
       position(sql),
       response(sql, c, now, since),
       fit(sql, c.issuer_id, c.instrument_id, now),
+      ahead(sql, c.instrument_id, now),
     ]),
     roots = new Set(d.evidence.filter((e) => e.independence === "root").map((e) => e.origin)).size,
     q = encodeURIComponent;
@@ -165,6 +167,37 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             ]}
           />
         </div>
+      </Section>
+      <Section title="Next five sessions" aside="Hypothetical">
+        {range5 ? (
+          <>
+            <OutlookChart symbol={c.symbol} past={range5.past} o={range5.o} />
+            <div className="mt-3">
+              <Facts
+                items={[
+                  [
+                    `Close on ${plainDay(range5.o.steps.at(-1)!.date)}`,
+                    `${usd(range5.o.steps.at(-1)!.low80)} to ${usd(range5.o.steps.at(-1)!.high80)} (80%), ${usd(range5.o.steps.at(-1)!.low50)} to ${usd(range5.o.steps.at(-1)!.high50)} (50%)`,
+                  ],
+                  [
+                    "Confidence in the range",
+                    `80% by design. It held in ${range5.o.tested.in80} of ${range5.o.tested.periods} earlier five-session periods for ${c.symbol} (${Math.round((100 * range5.o.tested.in80) / range5.o.tested.periods)}%), which overlap`,
+                  ],
+                  ["Confidence in direction", "None. In our tests, recent moves did no better than a coin flip at telling up from down"],
+                  ["Based on", `Closing prices up to ${plainDay(range5.o.from.date)}. It does not read the news above`],
+                ]}
+              />
+            </div>
+            {d.calendar.some((x) => x.binary_risk && x.on_date <= range5.o.steps.at(-1)!.date) && (
+              <p className="mt-2 max-w-prose text-sm">A scheduled event falls inside these sessions, so the real move could be much larger than this range.</p>
+            )}
+            {c.family === "merger" && (
+              <p className="mt-2 max-w-prose text-sm">If this company is being bought, an agreed price can hold the stock far tighter than this range.</p>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-soft">This needs 60 sessions of prices up to the latest close, with no unresolved split.</p>
+        )}
       </Section>
       <Section title="Scores">
         <Scores c={c} />

@@ -12,7 +12,7 @@ const W = 720,
   R = 58,
   TOP = 50,
   B = 24;
-function ticks(lo: number, hi: number) {
+export function ticks(lo: number, hi: number) {
   const raw = (hi - lo) / 4 || 1,
     p = 10 ** Math.floor(Math.log10(raw)),
     step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw)!,

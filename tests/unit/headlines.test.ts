@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dealTarget, extract, sameStep } from "@/domain/extract";
 import { companyKey, matchIssuers, socialMatches, subjectsOf } from "@/domain/identity";
+import { relevant, writtenAt, type Post } from "@/runner/jetstream";
 /** Wording seen from the live sources on the first day of collection. */
 const row = (issuerId: string, kind: string, norm: string) => ({ issuerId, kind, norm }),
   aliases = [
@@ -21,6 +22,8 @@ const row = (issuerId: string, kind: string, norm: string) => ({ issuerId, kind,
         ["RRX", "regal rexnord"],
         ["SO", "southern"],
         ["A", "agilent technologies"],
+        ["NYT", "new york times"],
+        ["EL", "estee lauder"],
       ] as const
     ).flatMap(([s, n]) => [row(s, "symbol", s.toLowerCase()), row(s, "name", n)]),
   ];
@@ -43,6 +46,35 @@ describe("public posts", () => {
     "$A trades at 0.66 while US shares are up",
     "PlayStation 5 back in stock at Best Buy, $649.99. Investors love it",
   ])("ignores: %s", (t) => expect(social(t)).toEqual([]));
+  it("does not take the newspaper for the subject", () => {
+    expect(social("U.S. Steel and Nippon Sue Biden Over Blocked Merger - The New York Times www.nytimes.com/2025/01/06/b...")).toEqual([]);
+    expect(social("Merger blocked, according to The New York Times.")).toEqual([]);
+    expect(social("New York Times earnings beat estimates")).toEqual(["NYT"]);
+    expect(social("Lockheed Martin shares rose on a new order - The New York Times")).toEqual(["LMT"]);
+  });
+  it("reads English text only, and no program code", () => {
+    expect(social("米競合企業と労組は訴訟に受けて立つと言っている。Lockheed Martin merger")).toEqual([]);
+    expect(social("Stock page $el.nextElementSibling?.querySelector")).toEqual([]);
+    expect(social("$EL. Good quarter for the stock")).toEqual(["EL"]);
+  });
+  it("skips old posts that reach the stream late, and posts marked as another language", () => {
+    const post = (rkey: string, o = {}): Post => ({
+      did: "did:plc:x",
+      seq: 1,
+      time: "2026-12-24T23:20:08Z",
+      operation: "create",
+      collection: "app.bsky.feed.post",
+      rkey,
+      record: { text: "$MA wins a contract", ...o },
+    });
+    expect(writtenAt(post("3lf5hzvetok2q"))!.toISOString().slice(0, 7)).toBe("2025-01");
+    expect(writtenAt(post("3n5h7ihunmr2o"))!.toISOString().slice(0, 10)).toBe("2026-12-24");
+    expect(relevant(post("3lf5hzvetok2q"), aliases)).toBeNull();
+    expect(relevant(post("3n5h7ihunmr2o"), aliases)).toMatchObject({ issuerIds: ["MA"] });
+    expect(relevant(post("self", { createdAt: "2025-01-06T10:00:00Z" }), aliases)).toBeNull();
+    expect(relevant(post("3n5h7ihunmr2o", { langs: ["ja"] }), aliases)).toBeNull();
+    expect(relevant(post("3n5h7ihunmr2o", { langs: ["ja", "en-US"] }), aliases)).not.toBeNull();
+  });
   it("keeps posts that are about the company", () => {
     expect(social("$MA extended its streak to five sessions")).toEqual(["MA"]);
     expect(social("Regal Rexnord saw revenue fall 1.6% to $5.9 billion")).toEqual(["RRX"]);
@@ -58,6 +90,14 @@ describe("company names in headlines", () => {
     expect(news("Why Is Nvidia Stock Falling")).toEqual(["NVDA"]);
     expect(news("Apple harvest is late")).toEqual([]);
     expect(news("Centrus Energy or Nano Nuclear?", ["NVDA"])).toEqual([]);
+  });
+  it("does not take a person's former employer for the subject", () => {
+    const text = "The executive spent ten years at Lockheed Martin.",
+      of = (t: string) => subjectsOf(t, text, aliases, true).map((m) => m.issuerId);
+    expect(of("Beta Chicken names former Lockheed Martin executive as CFO")).toEqual([]);
+    expect(of("Beta Appoints Global Expert Formerly with Lockheed Martin to Strengthen Research")).toEqual([]);
+    expect(of("Former Mastercard President Joins Lockheed Martin")).toEqual(["LMT"]);
+    expect(of("Lockheed Martin names former Mastercard executive as CFO")).toEqual(["LMT"]);
   });
   it("reads a filed name that ends in The", () => {
     expect(companyKey("Southern Company (The)")).toBe("southern");
@@ -83,6 +123,12 @@ describe("headlines that are not events", () => {
     "Adobe Q4 Earnings: Management Admits Customer Loss (Rating Downgrade)",
     "Wells Fargo: Higher Rates Support Earnings, But Risks Remain",
     "‘We Could See Deal Talks Resume After the New Year,’ Says The Future Fund’s Gary Black of a SpaceX Merger",
+    "Raymond James lifts Hartford and Kemper, cuts Chubb in 2027 insurance outlook",
+    "Goldman raises Acme price target on FDA approval hopes",
+    "Starbucks has firepower to deliver on earnings, says Evercore ISI's David Palmer",
+    "3 AI Beneficiaries With Big Buyback Plans and Something to Prove",
+    "McKesson Corporation Announces Third Quarter Fiscal 2027 Earnings Release Date",
+    "HTX launches tokenized stock tracking Tron Inc. shares",
     "Meta Platforms (META) Shares Soared Following Launch of Consumer AI Agent Muse",
     "Apple (AAPL): iPhone, Wearables, and Mac Sales Beat Expectations Ahead of Major Launch Cycle",
   ])("ignores: %s", (t) => expect(family(t)).toBe("other"));
@@ -98,6 +144,8 @@ describe("headlines that are not events", () => {
     ["Acme names Dana Lee chief executive", "management"],
     ["Acme reports third-quarter results", "earnings"],
     ["Acme beats earnings estimates", "earnings"],
+    ["Jefferies reports fourth-quarter results", "earnings"],
+    ["Goldman Sachs to acquire Acme", "merger"],
     ["Synopsys (SNPS) Launches Sentaurus II For Semiconductor R And D", "product"],
     ["Acme shares rise after FDA approval", "regulatory"],
     ["Spotify to acquire podcast maker", "merger"],
@@ -111,6 +159,12 @@ describe("headlines that are not events", () => {
       expect(dealTarget(t)).toBe("Terra Security");
     expect(dealTarget("AppLovin to Acquire Criteo in $1.5 Billion All-Cash Deal")).toBe("Criteo");
     expect(dealTarget("Acme completes acquisition")).toBeNull();
+    for (const t of [
+      "XPLR Infrastructure to be acquired by Ares for $11.00 per common unit in cash",
+      "XPLR Infrastructure stock soars on Ares acquisition deal at $11 per unit",
+      "Ares Management agreed on December 24 to acquire XPLR Infrastructure, formerly known as NextEra Energy Partners",
+    ])
+      expect(dealTarget(t)).toBe("XPLR Infrastructure");
   });
 });
 describe("posts that are not events", () => {
@@ -169,6 +223,16 @@ describe("one regulatory step told several ways", () => {
     expect(gilead(jump, rival)).toBe(true);
     expect(gilead(rival, drug)).toBe(true);
     for (const x of [post, jump, drug, rival]) expect(gilead(x, other)).toBe(false);
+  });
+  it("joins one trial result told twice", () => {
+    const t = (title: string) => ({ title, body: "" });
+    expect(
+      sameStep(
+        t("Regeneron's Cemdisiran, Pozelimab Combination Therapy Meets Co-Primary Endpoints in Phase 3 Trial"),
+        t("Regeneron Pharmaceuticals Announces Phase 3 ACCESS-1 Trial Data; Cemdisiran And Pozelimab Combination Met Co-Primary Endpoints"),
+        "Regeneron Pharmaceuticals, Inc.",
+      ),
+    ).toBe(true);
   });
   it("keeps other steps and other products apart", () => {
     expect(same(a, "FDA approves Merck, Moderna personalized cancer therapy")).toBe(false);
