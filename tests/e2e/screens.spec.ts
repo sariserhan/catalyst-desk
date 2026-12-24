@@ -9,9 +9,12 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   const event = await page.getByRole("link", { name: "See the evidence" }).getAttribute("href");
   await page.goto(event!);
   await expect(page.getByText("thinks the $ZALD order is bigger")).toBeVisible();
-  const outlook = page.locator("section").filter({ has: page.getByRole("heading", { name: "Next five sessions" }) });
+  const outlook = page.locator("section").filter({ has: page.getByRole("heading", { name: "Past month and next five sessions" }) });
   await expect(outlook.getByRole("img", { name: /range for the next 5 sessions/ })).toBeVisible();
   await expect(outlook.getByText(/80% by design\. It held in \d+ of \d+ earlier/)).toBeVisible();
+  await expect(outlook.getByText(/: opened \$[\d.,]+, closed \$[\d.,]+, [+−-]?[\d.]+% from the close before/)).toBeVisible();
+  await outlook.getByText("Show as a table").click();
+  expect(await outlook.getByRole("table").last().getByRole("row").count()).toBeGreaterThan(18);
   await expect(outlook.getByText(/^None\. In our tests/)).toBeVisible();
   for (const scheme of ["light", "dark"] as const)
     for (const [name, path] of [

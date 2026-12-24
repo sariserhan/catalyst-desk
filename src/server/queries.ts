@@ -146,7 +146,7 @@ export async function response(sql: Db, c: Pick<Card, "instrument_id" | "symbol"
   // Without a price for the stock itself there is nothing to compare.
   return made[0]!.points.length > 1 ? made.filter((m) => m.points.length > 1) : [];
 }
-/** The range for the next five sessions. Nothing is shown when the latest close is missing or a split is unresolved. */
+/** Daily prices for the past month, and the range for the next five sessions. Nothing is shown when the latest close is missing or a split is unresolved. */
 export async function ahead(sql: Db, instrumentId: string, now: Date) {
   const sessions = await loadSessions(sql, now),
     last = sessions.filter((s) => s.closeAt <= now).at(-1)?.date,
@@ -161,8 +161,11 @@ export async function ahead(sql: Db, instrumentId: string, now: Date) {
   if (!r || open) return null;
   const raw = r.bars.map(([date, o, high, low, close, volume]) => ({ date, open: o, high, low, close, volume })),
     bars = (await onNewBasis(sql, now, from, await loadSplits(sql, now), new Map([[instrumentId, raw]]))).get(instrumentId)!,
-    o = bars.at(-1)?.date === last ? outlook(bars, next) : null;
-  return o && { o, past: bars.slice(-20).map((b) => ({ date: b.date, close: b.close })) };
+    month = new Date(`${last}T00:00:00Z`);
+  if (bars.at(-1)?.date !== last) return null;
+  month.setUTCDate(month.getUTCDate() - 31);
+  const past = bars.filter((b) => b.date > month.toISOString().slice(0, 10));
+  return past.length < 2 ? null : { o: outlook(bars, next), past, before: bars.at(-2)!.close };
 }
 export async function fit(sql: Db, issuerId: string, instrumentId: string, now: Date) {
   const [r] = await sql<

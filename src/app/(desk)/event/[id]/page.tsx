@@ -7,10 +7,24 @@ import { OutlookChart } from "@/components/outlook";
 import { big, dateTime, pct, plainDay, TIER, time, usd, words } from "@/components/format";
 import { Facts, Out, Section, StageTag, StateTag, Tag } from "@/components/ui";
 import { annotate, correctCompany, refreshEvent, relationship } from "@/server/actions";
+import type { Outlook } from "@/domain/outlook";
 import { ready } from "@/server/db";
 import { env } from "@/server/env";
 import { modelReady } from "@/server/local-model";
 import { ahead, appNow, card, chart, eventDetail, fit, position, response } from "@/server/queries";
+function outlookFacts(o: Outlook, symbol: string): [string, string][] {
+  const end = o.steps.at(-1)!,
+    { in80, periods } = o.tested;
+  return [
+    [`Close on ${plainDay(end.date)}`, `${usd(end.low80)} to ${usd(end.high80)} (80%), ${usd(end.low50)} to ${usd(end.high50)} (50%)`],
+    [
+      "Confidence in the range",
+      `80% by design. It held in ${in80} of ${periods} earlier five-session periods for ${symbol} (${Math.round((100 * in80) / periods)}%), which overlap`,
+    ],
+    ["Confidence in direction", "None. In our tests, recent moves did no better than a coin flip at telling up from down"],
+    ["Based on", `Closing prices up to ${plainDay(o.from.date)}. It does not read the news above`],
+  ];
+}
 export default async function Event({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^\d{1,18}$/.test(id)) notFound();
@@ -168,7 +182,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
           />
         </div>
       </Section>
-      <Section title="Next five sessions" aside="Hypothetical">
+      <Section title="Past month and next five sessions" aside="The range is hypothetical">
         {range5 ? (
           <>
             <OutlookChart symbol={c.symbol} past={range5.past} o={range5.o} />
@@ -176,27 +190,23 @@ export default async function Event({ params }: { params: Promise<{ id: string }
               <Facts
                 items={[
                   [
-                    `Close on ${plainDay(range5.o.steps.at(-1)!.date)}`,
-                    `${usd(range5.o.steps.at(-1)!.low80)} to ${usd(range5.o.steps.at(-1)!.high80)} (80%), ${usd(range5.o.steps.at(-1)!.low50)} to ${usd(range5.o.steps.at(-1)!.high50)} (50%)`,
+                    "Previous session",
+                    `${plainDay(range5.past.at(-1)!.date)}: opened ${usd(range5.past.at(-1)!.open)}, closed ${usd(range5.past.at(-1)!.close)}, ${pct(range5.past.at(-1)!.close / range5.before - 1)} from the close before`,
                   ],
-                  [
-                    "Confidence in the range",
-                    `80% by design. It held in ${range5.o.tested.in80} of ${range5.o.tested.periods} earlier five-session periods for ${c.symbol} (${Math.round((100 * range5.o.tested.in80) / range5.o.tested.periods)}%), which overlap`,
-                  ],
-                  ["Confidence in direction", "None. In our tests, recent moves did no better than a coin flip at telling up from down"],
-                  ["Based on", `Closing prices up to ${plainDay(range5.o.from.date)}. It does not read the news above`],
+                  ...(range5.o ? outlookFacts(range5.o, c.symbol) : []),
                 ]}
               />
             </div>
-            {d.calendar.some((x) => x.binary_risk && x.on_date <= range5.o.steps.at(-1)!.date) && (
+            {!range5.o && <p className="mt-2 text-sm text-soft">The range for the next sessions needs 60 sessions of prices.</p>}
+            {range5.o && d.calendar.some((x) => x.binary_risk && x.on_date <= range5.o!.steps.at(-1)!.date) && (
               <p className="mt-2 max-w-prose text-sm">A scheduled event falls inside these sessions, so the real move could be much larger than this range.</p>
             )}
-            {c.family === "merger" && (
+            {range5.o && c.family === "merger" && (
               <p className="mt-2 max-w-prose text-sm">If this company is being bought, an agreed price can hold the stock far tighter than this range.</p>
             )}
           </>
         ) : (
-          <p className="text-sm text-soft">This needs 60 sessions of prices up to the latest close, with no unresolved split.</p>
+          <p className="text-sm text-soft">No daily prices up to the latest close, or a split is unresolved.</p>
         )}
       </Section>
       <Section title="Scores">

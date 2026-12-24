@@ -50,7 +50,7 @@ Among eligible stocks, the anchor list starts with those whose typical day is 1.
 
 ## The range for the next five sessions
 
-The event page shows how far the stock might move, never which way. It is not used by the scores, the gates or the paper plan.
+The event page shows daily prices for the past month, then how far the stock might move, never which way. It is not used by the scores, the gates or the paper plan.
 
 - **Method.** The stock's typical daily move over its last 60 sessions, with recent sessions counting most, widened for each session ahead. It starts from the last completed close and reads neither the news nor today's quotes.
 - **Confidence in the range.** On December 24, 2026 the method was fitted on the earlier half of about five months of prices for 1,202 eligible stocks, then checked on the later half. The 80% range held 84% of five-session moves and the 50% range held 52%. The page also counts how often it held for that stock. Those periods overlap, so they are fewer separate tests than they look.

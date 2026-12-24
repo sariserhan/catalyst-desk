@@ -5,7 +5,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: catalyst_admin
-      POSTGRES_PASSWORD: ${CATALYST_ADMIN_PASSWORD:?run pnpm demo to generate it}
+      # Generated into database/.env by "pnpm demo" or "pnpm db:up". Compose stops here if it is missing.
+      POSTGRES_PASSWORD: ${CATALYST_ADMIN_PASSWORD:?}
       POSTGRES_DB: postgres
     ports: ["127.0.0.1:${CATALYST_DB_PORT:-55470}:5432"]
     volumes: ["pgdata:/var/lib/postgresql/data"]
