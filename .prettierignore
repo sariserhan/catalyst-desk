@@ -1,0 +1,11 @@
+.next/
+node_modules/
+pnpm-lock.yaml
+next-env.d.ts
+test-results/
+playwright-report/
+backups/
+exports/
+tests/fixtures/
+public/
+Catalyst-Desk-Agent-Prompt.md

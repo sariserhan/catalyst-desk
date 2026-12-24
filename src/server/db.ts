@@ -1,0 +1,105 @@
+import { subscribe } from "node:diagnostics_channel";
+import type { Socket } from "node:net";
+import postgres from "postgres";
+import { env } from "./env";
+
+export type Db = postgres.Sql;
+export type Tx = postgres.TransactionSql;
+export type Q = Db | Tx;
+
+/** True once this process has connected to a hosted database. */
+let remote = false;
+/** Bytes this process has received from the database, read from its own sockets. Hosted plans bill or cap this. */
+const wire = globalThis as unknown as { __catalystWire?: { ports: Set<number>; open: Set<Socket>; closed: number; noted: number } };
+function meter() {
+  if (wire.__catalystWire) return wire.__catalystWire;
+  const m = (wire.__catalystWire = { ports: new Set<number>(), open: new Set<Socket>(), closed: 0, noted: 0 });
+  subscribe("net.client.socket", (x) => {
+    const s = (x as { socket: Socket }).socket;
+    s.once("connect", () => {
+      if (!m.ports.has(s.remotePort ?? 0)) return;
+      m.open.add(s);
+      s.once("close", () => {
+        m.open.delete(s);
+        m.closed += s.bytesRead;
+      });
+    });
+  });
+  return m;
+}
+export const received = () => {
+  const m = meter();
+  return [...m.open].reduce((n, s) => n + s.bytesRead, m.closed);
+};
+/** Adds what arrived since the last call to today's total. Web and worker each report their own share. */
+export async function recordTransfer(sql: Db, now: Date) {
+  const m = meter(),
+    total = received(),
+    n = total - m.noted;
+  if (n < 1) return;
+  m.noted = total;
+  const day = now.toISOString().slice(0, 10),
+    old = new Date(+now - 31 * 86_400_000).toISOString().slice(0, 10);
+  await sql`insert into desk.settings values ('transfer', ${sql.json({ [day]: n })}, ${now}) on conflict (key) do update set updated_at = excluded.updated_at,
+    value = (select jsonb_object_agg(k, v) from jsonb_each(desk.settings.value || jsonb_build_object(${day}::text, coalesce((desk.settings.value->>${day})::bigint, 0) + ${n}::bigint)) as e(k, v) where k > ${old})`;
+}
+/** `regenerable` skips the wait for each disk flush. Only ever used for simulated data. */
+export function connect(url: string, max = 8, regenerable = false): Db {
+  const u = new URL(url);
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+  remote ||= !local;
+  meter().ports.add(Number(u.port || 5432));
+  return postgres(url, {
+    max,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    prepare: u.port !== "6543", // transaction poolers cannot hold named statements
+    ssl: local ? false : { rejectUnauthorized: true },
+    connection: { search_path: "desk", TimeZone: "UTC", ...(regenerable ? { synchronous_commit: "off" } : {}) },
+    onnotice: () => {},
+  });
+}
+
+const holder = globalThis as unknown as { __catalystDb?: Db; __catalystMode?: Promise<void> };
+export function db(): Db {
+  if (!holder.__catalystDb) {
+    const e = env();
+    if (!e.DATABASE_URL) throw new Error("DATABASE_URL is not configured");
+    holder.__catalystDb = connect(e.DATABASE_URL, e.RUNNER_MODE === "vercel" ? 2 : 8, e.APP_MODE === "demo");
+  }
+  return holder.__catalystDb;
+}
+/** Refuse to run against a database created for the other mode. */
+export async function assertMode(sql: Q, mode: "demo" | "research") {
+  const [row] = await sql<{ mode: string }[]>`select mode from desk.app_meta where id = 1`;
+  if (row?.mode !== mode) throw new Error(`Database is ${row?.mode ?? "uninitialised"}, but APP_MODE is ${mode}`);
+}
+export async function ready(): Promise<Db> {
+  const sql = db();
+  holder.__catalystMode ??= assertMode(sql, env().APP_MODE).catch((e) => {
+    holder.__catalystMode = undefined;
+    throw e;
+  });
+  await holder.__catalystMode;
+  return sql;
+}
+
+const kept = new Map<string, { mark: string; rows: unknown }>();
+/**
+ * For large lists that rarely change. A remote server first sends a fingerprint of the exact result, and the rows only if it differs from the copy held here.
+ * Hosted plans limit transfer. A local database has no such limit, so it is read directly.
+ */
+export async function cached<T extends readonly object[]>(
+  sql: Q,
+  name: string,
+  query: () => postgres.PendingQuery<T & postgres.MaybeRow[]>,
+  always = false,
+): Promise<T> {
+  if (!always && !remote) return (await query()) as unknown as T;
+  const [r] = await sql<{ mark: string }[]>`select count(*) || ':' || md5(coalesce(string_agg(cached_row::text, '|'), '')) mark from (${query()}) cached_row`,
+    hit = kept.get(name);
+  if (hit?.mark === r!.mark) return hit.rows as T;
+  const rows = (await query()) as unknown as T;
+  kept.set(name, { mark: r!.mark, rows });
+  return rows;
+}

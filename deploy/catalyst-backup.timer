@@ -1,0 +1,10 @@
+[Unit]
+Description=Catalyst Desk daily backup
+
+[Timer]
+# After the market day. A run missed while the computer was off happens at the next start.
+OnCalendar=*-*-* 22:30:00 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

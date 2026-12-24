@@ -1,0 +1,9 @@
+packages: ["."]
+allowBuilds:
+  esbuild: true
+  sharp: false
+  unrs-resolver: false
+minimumReleaseAgeExclude:
+  - fast-xml-builder@1.3.4
+  - fast-xml-parser@5.12.2
+  - is-unsafe@2.0.4

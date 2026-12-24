@@ -1,0 +1,328 @@
+import { hostname } from "node:os";
+import { randomUUID } from "node:crypto";
+import { subjectsOf } from "@/domain/identity";
+import { etDate, marketState, sessionFor } from "@/domain/time";
+import { applyBatch, ensureSessions } from "@/engine/apply";
+import { dueShadow, runCycle } from "@/engine/cycle";
+import { currentConfig } from "@/engine/evaluate";
+import { alert } from "@/engine/journal";
+import { loadSessions, refreshEligibility } from "@/engine/market";
+import { loadAliases, recheckMatches } from "@/engine/ingest";
+import { ensureAccounts } from "@/engine/shadow";
+import { liveSymbols } from "@/engine/watchlist";
+import { ProviderError, safeFetch, type Fetcher } from "@/providers/http";
+import { adanos, KEYED_ADAPTERS } from "@/providers/keyed";
+import { FEEDS, PUBLIC_ADAPTERS } from "@/providers/public";
+import type { Adapter, Context, FeedRow, FocusRow } from "@/providers/types";
+import { cached, recordTransfer, type Db } from "@/server/db";
+import type { Env } from "@/server/env";
+import { acquire, release } from "./lease";
+import { reserve, scansRemaining, settle } from "./quota";
+
+export const ADAPTERS: Adapter[] = [...PUBLIC_ADAPTERS, ...KEYED_ADAPTERS].sort((a, b) => a.priority - b.priority);
+export const HOLDER = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+export interface TickOptions {
+  now: Date;
+  deadline: number;
+  env: Env;
+  fetch?: Fetcher;
+  only?: string[];
+  force?: boolean;
+  holder?: string;
+  symbols?: string[];
+}
+export interface TickResult {
+  ran: Record<string, string>;
+  skipped?: string;
+  evaluated: number;
+}
+
+export async function registerSources(sql: Db) {
+  const rows = [
+    ...FEEDS.map((f) => ({
+      id: f.id,
+      connector: "announcements",
+      name: f.name,
+      tier: "primary",
+      url: f.url,
+      industry: f.industry,
+      retention_days: null as number | null,
+    })),
+    ...[
+      ["sec", "sec", "SEC EDGAR", "primary", null],
+      ["hackernews", "hackernews", "Hacker News", "social", 30],
+      ["bluesky", "jetstream", "Bluesky posts", "social", 30],
+      ["finnhub", "finnhub", "Finnhub news", "accountable", 90],
+      ["sam", "sam", "SAM.gov", "primary", null],
+      ["clinicaltrials", "clinicaltrials", "ClinicalTrials.gov", "primary", null],
+      ["manual", "manual", "Added by you", "owner", null],
+      ["ape:all-stocks", "apewisdom", "ApeWisdom stock subreddits", "aggregate", 90],
+      ["ape:wallstreetbets", "apewisdom", "ApeWisdom wallstreetbets", "aggregate", 90],
+      ["adanos:reddit", "adanos", "Adanos Reddit", "aggregate", 90],
+      ["adanos:x", "adanos", "Adanos X", "aggregate", 90],
+    ].map(([id, connector, name, tier, days]) => ({
+      id: id as string,
+      connector: connector as string,
+      name: name as string,
+      tier: tier as string,
+      url: null as string | null,
+      industry: null as string | null,
+      retention_days: days as number | null,
+    })),
+  ];
+  await sql`insert into desk.sources ${sql(rows)} on conflict (id) do nothing`;
+  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus budgeted lookups" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
+}
+/** Backoff doubles from one minute to six hours, with jitter, and never undercuts Retry-After. */
+export function backoffS(failures: number, retryAfterS = 0, random = Math.random()): number {
+  return Math.max(retryAfterS, Math.min(21_600, 60 * 2 ** Math.min(failures - 1, 9)) * (0.8 + random * 0.4));
+}
+async function guarded(
+  sql: Db,
+  id: string,
+  everyS: number,
+  o: TickOptions,
+  work: () => Promise<{ records: number; bytes: number; unchanged?: boolean; againS?: number; notes?: string[]; cursor?: Record<string, unknown> }>,
+): Promise<string> {
+  const [run] = await sql<{ id: string }[]>`insert into desk.fetch_runs (connector, started_at, status) values (${id}, ${o.now}, 'running') returning id`;
+  try {
+    const r = await work(),
+      status = r.unchanged ? "unchanged" : r.records ? "ok" : "empty";
+    await sql`update desk.fetch_runs set status = ${status}, records = ${r.records}, bytes = ${r.bytes}, finished_at = ${new Date()} where id = ${run!.id}`;
+    await sql`update desk.connectors set last_attempt = ${o.now}, last_success = ${o.now}, last_observation = case when ${r.records > 0} then ${o.now}::timestamptz else last_observation end, failures = 0, circuit_until = null, error_kind = ${r.notes?.length ? "partial" : null}, error = ${r.notes?.slice(0, 5).join("; ") || null},
+      cursor = coalesce(${r.cursor ? sql.json(r.cursor as never) : null}, cursor), next_due = ${new Date(+o.now + (r.againS ?? everyS) * 1000 * (0.97 + Math.random() * 0.06))} where id = ${id}`;
+    return status;
+  } catch (e) {
+    const p = e instanceof ProviderError ? e : null,
+      kind = p?.kind ?? "internal",
+      [c] = await sql<{ failures: number }[]>`select failures from desk.connectors where id = ${id}`,
+      failures = (c?.failures ?? 0) + 1,
+      wait = new Date(+o.now + backoffS(failures, p?.retryAfterS) * 1000);
+    await sql`update desk.fetch_runs set status = ${kind === "denied" ? "denied" : "failed"}, error_kind = ${kind}, finished_at = ${new Date()} where id = ${run!.id}`;
+    await sql`update desk.connectors set last_attempt = ${o.now}, failures = ${failures}, error_kind = ${kind}, error = ${p?.message ?? "internal error"}, next_due = ${wait}, circuit_until = ${failures >= 5 ? wait : null} where id = ${id}`;
+    if (!p) console.error(`[${id}]`, (e as Error).message);
+    return `failed:${kind}`;
+  }
+}
+export async function databaseMb(sql: Db): Promise<number> {
+  const [r] = await sql<{ b: string }[]>`select pg_database_size(current_database()) b`;
+  return Number(r!.b) / 1_048_576;
+}
+/** Removes expendable data only. Journals, decisions and evaluation records are never candidates. */
+export async function compact(sql: Db, now: Date, pressure: number) {
+  const ago = (d: number) => new Date(+now - d * 86_400_000),
+    tight = pressure >= 0.8;
+  await sql`delete from desk.quotes where at < ${ago(tight ? 1 : 4)} and not exists (select 1 from desk.fills f where f.observed_at = quotes.at)`;
+  await sql`delete from desk.intraday_bars where session_date < ${etDate(ago(tight ? 36 : 45))}`;
+  await sql`delete from desk.fetch_runs where started_at < ${ago(tight ? 3 : 14)}`;
+  await sql`delete from desk.attention where at < ${ago(tight ? 14 : 60)}`;
+  // Post extracts are other people's words, so they are kept for a month at most.
+  await sql`update desk.attention set detail = detail - 'extracts' where at < ${ago(30)} and detail ? 'extracts'`;
+  await sql`delete from desk.analyses where at < ${ago(tight ? 7 : 45)}`;
+  await sql`delete from desk.jobs where status in ('done','failed') and run_after < ${ago(7)}`;
+  await sql`update desk.documents set title = '[expired]', excerpt = '', author = null, url = null, deleted_at = ${now} where expires_at <= ${now} and deleted_at is null`;
+}
+async function runAdanos(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {
+  if (!o.env.ADANOS_API_KEY) return null;
+  const [c] = await sql<
+    { cursor: { slots?: string[] }; paused: boolean; next_due: Date | null; circuit_until: Date | null }[]
+  >`select cursor, paused, next_due, circuit_until from desk.connectors where id = 'adanos'`;
+  if (!c || c.paused || (c.circuit_until && c.circuit_until > o.now) || (c.next_due && c.next_due > o.now)) return null;
+  const s = sessionFor(etDate(o.now)),
+    slot = !s
+      ? null
+      : o.now >= new Date(+s.openAt - 3600_000) && o.now < s.openAt
+        ? "pre"
+        : o.now >= new Date(+s.openAt + 4.5 * 3600_000) && o.now < s.closeAt
+          ? "pm"
+          : null,
+    key = slot && `${etDate(o.now)}:${slot}`,
+    scan = key && !c.cursor.slots?.includes(key);
+  const [job] = scan
+    ? []
+    : await sql<
+        { id: string; symbol: string }[]
+      >`select j.id, i.symbol from desk.jobs j join desk.events e on e.id = (j.payload->>'eventId')::bigint join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where j.kind = 'recheck' and j.status = 'queued' and j.run_after <= ${o.now} ${o.symbols ? sql`and i.symbol = any(${o.symbols})` : sql``} order by j.priority, j.run_after limit 1`;
+  if (!scan && !job) return null;
+  const [b] = await sql<
+      { window_end: Date; provider_reset: Date | null }[]
+    >`select window_end, provider_reset from desk.quota_buckets where provider = 'adanos'`,
+    held = scansRemaining(o.now, b?.provider_reset ?? new Date(+o.now + 31 * 86_400_000));
+  return guarded(sql, "adanos", 60, o, async () => {
+    // Record the slot first: a crash must not repeat a scan.
+    const cursor = scan ? { slots: [...(c.cursor.slots ?? []), key!].slice(-8) } : c.cursor;
+    if (scan) await sql`update desk.connectors set cursor = ${sql.json(cursor)} where id = 'adanos'`;
+    let records = 0,
+      bytes = 0;
+    const notes: string[] = [];
+    for (const platform of ["reddit", "x"] as const) {
+      const r = await reserve(sql, {
+        provider: "adanos",
+        cap: o.env.ADANOS_WINDOW_CAP,
+        cost: 1,
+        purpose: scan ? "scan" : "investigation",
+        now: o.now,
+        reserveForScans: held,
+      });
+      if (!r) {
+        notes.push("free allowance is reserved or used up");
+        break;
+      }
+      let headers: Record<string, string> | undefined;
+      try {
+        const got = await adanos(ctx, platform, job?.symbol);
+        headers = got.headers;
+        records += got.rows.length;
+        bytes += got.bytes;
+        await applyBatch(sql, { attention: got.rows, records: got.rows.length, bytes: got.bytes }, o.now);
+      } finally {
+        await settle(sql, r, headers);
+      }
+    }
+    if (job) await sql`update desk.jobs set status = 'done', attempts = attempts + 1 where id = ${job.id}`;
+    return { records, bytes, notes, cursor };
+  });
+}
+/** One finite pass, shared by the worker, the CLI, manual refresh and the hosted schedule. */
+export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
+  const holder = o.holder ?? HOLDER,
+    ran: Record<string, string> = {},
+    began = Date.now(),
+    arrived = () => new Date(+o.now + Date.now() - began);
+  let at = o.now;
+  if (!(await acquire(sql, "runner", holder, Math.max(30, (o.deadline - Date.now()) / 1000 + 30))))
+    return { ran, skipped: "another runner is active", evaluated: 0 };
+  try {
+    await registerSources(sql);
+    const [beat] = await sql<{ value: { at: string } }[]>`select value from desk.settings where key = 'heartbeat'`,
+      last = beat ? new Date(beat.value.at) : null;
+    if (last && +o.now - +last > 10 * 60_000)
+      await sql`insert into desk.coverage_gaps (stream, from_at, to_at, reason) values ('runner', ${last}, ${o.now}, 'runner was not active')`;
+    await sql`insert into desk.settings values ('heartbeat', ${sql.json({ at: o.now.toISOString(), holder })}, ${o.now}) on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`;
+    const cfg = await currentConfig(sql, o.now);
+    await ensureAccounts(sql, cfg.params);
+    await ensureSessions(sql, o.now);
+    const pressure = (await databaseMb(sql)) / o.env.DB_BUDGET_MB,
+      day = etDate(o.now),
+      [kept] = await sql<{ value: string }[]>`select value from desk.settings where key = 'compacted'`;
+    if (kept?.value !== day || pressure >= 0.8) {
+      await compact(sql, o.now, pressure);
+      await sql`insert into desk.settings values ('compacted', ${sql.json(day)}, ${o.now}) on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`;
+    }
+    if (pressure >= 0.8)
+      await alert(
+        sql,
+        {
+          key: `storage:${pressure >= 1 ? "full" : pressure >= 0.9 ? "90" : "80"}:${day}`,
+          kind: "storage",
+          severity: pressure >= 0.9 ? "urgent" : "notice",
+          title: `Database is at ${Math.round(pressure * 100)}% of its budget`,
+          body: pressure >= 1 ? "Nonessential collection is paused." : "Older expendable data is being compacted.",
+        },
+        o.now,
+      );
+    const again = await recheckMatches(sql, o.now);
+    if (again.dropped || again.withdrawn)
+      console.log(`stored events reviewed: ${again.dropped} links dropped, ${again.linked} added, ${again.withdrawn} events withdrawn`);
+    if (o.env.ENABLE_COLLECTION || o.force) {
+      const state = marketState(o.now, await loadSessions(sql, o.now)),
+        rows = new Map(
+          (
+            await sql<
+              { id: string; enabled: boolean; paused: boolean; next_due: Date | null; circuit_until: Date | null; cursor: Record<string, unknown> }[]
+            >`select id, enabled, paused, next_due, circuit_until, cursor from desk.connectors`
+          ).map((r) => [r.id, r]),
+        );
+      const live = [...new Set([...(o.symbols ?? []), ...(await liveSymbols(sql))])].slice(0, 30),
+        feeds = await sql<
+          FeedRow[]
+        >`select id, name, url, issuer_id as "issuerId" from desk.sources where connector = 'announcements' and enabled and url is not null order by id`,
+        listed = await sql<
+          { symbol: string; cik: string | null }[]
+        >`select i.symbol, s.cik from desk.instruments i join desk.issuers s on s.id = i.issuer_id left join desk.watchlist w on w.instrument_id = i.id where i.valid_to is null and (w.instrument_id is not null or i.is_benchmark) order by i.is_benchmark desc, w.priority desc nulls last limit 180`;
+      const common = await cached<{ cik: string | null; symbol: string }[]>(
+          sql,
+          "common",
+          () =>
+            sql`select s.cik, i.symbol from desk.issuers s join desk.instruments i on i.issuer_id = s.id where i.security_type = 'common' and i.valid_to is null order by i.symbol, s.cik`,
+        ),
+        watched = await sql<
+          { name: string }[]
+        >`select distinct s.name from desk.watchlist w join desk.instruments i on i.id = w.instrument_id join desk.issuers s on s.id = i.issuer_id where s.sector = 'Healthcare' limit 20`;
+      const focus = await sql<
+          (FocusRow & { bare: boolean })[]
+        >`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf", s.industry is null bare from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null and i.security_type = 'common'
+          left join desk.watchlist w on w.instrument_id = i.id left join desk.eligibility g on g.instrument_id = i.id and g.eligible and g.as_of = (select max(as_of) from desk.eligibility)
+          where w.instrument_id is not null or g.instrument_id is not null order by w.instrument_id is null, g.median_dollar_volume desc nulls last, i.symbol`,
+        bare = await sql<
+          { cik: string }[]
+        >`select s.cik from desk.issuers s where s.cik is not null and s.industry is null and s.kind <> 'fund' order by s.cik`,
+        aliases = await loadAliases(sql);
+      const base = {
+        focus: [...focus],
+        unprofiled: [...new Set([...focus.flatMap((f) => (f.bare && f.cik ? [f.cik] : [])), ...bare.map((b) => b.cik)])],
+        mentions: (t: string) => subjectsOf(t, "", aliases, false).some((m) => m.status === "linked"),
+        busy: state.phase === "open",
+        fetch: o.fetch ?? safeFetch,
+        env: o.env,
+        now: o.now,
+        deadline: o.deadline,
+        watches: watched.map((w) => w.name),
+        feeds: [...feeds],
+        screen: { price: cfg.params.minPrice, dollarVolume: cfg.params.minDollarVolume },
+      };
+      const due = ADAPTERS.filter((a) => {
+        const r = rows.get(a.id);
+        if (!r?.enabled || r.paused || a.needs.some((k) => !o.env[k]) || (o.only && !o.only.includes(a.id))) return false;
+        if (r.circuit_until && r.circuit_until > o.now) return false;
+        if (r.next_due && r.next_due > o.now && !(o.force && o.only)) return false;
+        if (pressure >= 1 && a.priority > 1) return false;
+        if (pressure >= 0.9 && a.priority >= 5) return false;
+        return a.when === "session" ? state.phase === "open" || !!o.only : a.when === "weekday" ? sessionFor(day) !== null || !!o.only : true;
+      });
+      // Risk inputs first, then the rest four at a time. A failure stays inside its own connector.
+      for (const group of [
+        due.filter((a) => a.priority <= 1),
+        ...Array.from({ length: Math.ceil(due.filter((a) => a.priority > 1).length / 4) }, (_, i) => due.filter((a) => a.priority > 1).slice(i * 4, i * 4 + 4)),
+      ]) {
+        if (Date.now() > o.deadline - 2_000) break;
+        await Promise.all(
+          group.map(async (a) => {
+            ran[a.id] = await guarded(sql, a.id, a.everyS, o, async () => {
+              const names = a.id === "alpaca_quotes" ? live : a.id === "alpaca_universe" ? common.map((c) => c.symbol) : listed.map((l) => l.symbol),
+                ciks = [...new Set(common.flatMap((c) => c.cik ?? []))],
+                b = await a.run({ ...base, cursor: rows.get(a.id)!.cursor, symbols: names, ciks });
+              // The newest quote is younger than the pass that asked for it, so it is judged by when it arrived.
+              if (b.quotes?.length) at = arrived();
+              await applyBatch(sql, b, b.quotes?.length ? at : o.now);
+              // The SEC list only labels companies the directory has already supplied. On a first start both arrive together.
+              if (a.id === "sec_map" && !(await sql`select 1 from desk.issuers where cik is not null limit 1`).length) return { ...b, againS: 60 };
+              // Before the symbol directory arrives there is nothing to ask for, so look again shortly.
+              return names.length || a.id === "alpaca_calendar" || !a.id.startsWith("alpaca_") ? b : { ...b, againS: 60 };
+            });
+          }),
+        );
+      }
+      if ((!o.only || o.only.includes("adanos")) && pressure < 0.9) {
+        const r = await runAdanos(sql, o, { ...base, cursor: {}, symbols: [], ciks: [] });
+        if (r) ran.adanos = r;
+      }
+    }
+    const sessions = await loadSessions(sql, o.now),
+      done = sessions.filter((s) => s.closeAt <= o.now).at(-1)?.date;
+    const [gap] = done
+      ? await sql`select 1 from desk.daily_bars b where b.session_date = ${done} and not b.imported and not exists (select 1 from desk.eligibility e where e.as_of = ${done} and e.instrument_id = b.instrument_id) and not exists (select 1 from desk.instruments i where i.id = b.instrument_id and (i.is_benchmark or i.valid_to is not null)) limit 1`
+      : [];
+    if (gap) await refreshEligibility(sql, o.now, cfg.params, cfg.id);
+    const [mark] = await sql<{ at: Date }[]>`select max(at) at from desk.equity_marks`,
+      { evaluated } = await runCycle(sql, at, cfg, {
+        since: last ?? new Date(+o.now - 60_000),
+        shadow: dueShadow(mark?.at ?? null, o.now),
+        deadline: o.deadline,
+      });
+    return { ran, evaluated: evaluated.length };
+  } finally {
+    await recordTransfer(sql, o.now).catch(() => {});
+    await release(sql, "runner", holder);
+  }
+}

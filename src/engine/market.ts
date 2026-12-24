@@ -1,0 +1,357 @@
+import type postgres from "postgres";
+import type { Params } from "@/domain/config";
+import type { MarketView } from "@/domain/decide";
+import { average, eligibility, extension, relativeVolume, swingHigh, typicalRange, type Bar } from "@/domain/measures";
+import { addDays, etDate, marketState, minutes, nthSession, type Session } from "@/domain/time";
+import { splitFactor, type Split } from "@/domain/splits";
+import { cached, type Db, type Q } from "@/server/db";
+import { SECTOR_ETF } from "./apply";
+
+export interface Instrument {
+  id: string;
+  symbol: string;
+  issuerId: string;
+  sector: string | null;
+  industry: string | null;
+}
+export interface InstrumentMarket {
+  instrument: Instrument;
+  bars: Bar[];
+  n: number | null;
+  ma20: number | null;
+  priorClose: number | null;
+  swing: (above: number) => number | null;
+  quote: { bid: number | null; ask: number | null; last: number | null; at: Date; feed: string } | null;
+  relVolume: number | null;
+  volumeCutoff: Date | null;
+  halted: boolean;
+  unresolvedAction: boolean;
+  eligible: boolean | null;
+  reasons: string[];
+  dayMove: number | null;
+}
+export interface Snapshot {
+  now: Date;
+  sessions: Session[];
+  state: ReturnType<typeof marketState>;
+  haltAgeMin: number | null;
+  spyMove: number | null;
+  sectorMove: Map<string, number>;
+  items: Map<string, InstrumentMarket>;
+  calendarCovered: boolean;
+  splits: Split[];
+}
+const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+
+export async function loadSessions(sql: Q, now: Date): Promise<Session[]> {
+  return (
+    await cached<{ d: string; open_at: Date; close_at: Date; early_close: boolean }[]>(
+      sql,
+      "sessions",
+      () =>
+        sql`select session_date::text d, open_at, close_at, early_close from desk.sessions where session_date between ${addDays(etDate(now), -120)} and ${addDays(etDate(now), 45)} order by 1`,
+    )
+  ).map((s) => ({ date: s.d, openAt: s.open_at, closeAt: s.close_at, earlyClose: s.early_close }));
+}
+/** Splits already in effect and known at `now`. Usually none, so nothing else changes. */
+export async function loadSplits(sql: Q, now: Date): Promise<Split[]> {
+  return [
+    ...(await sql<
+      Split[]
+    >`select instrument_id as "instrumentId", ex_date::text as "exDate", ratio::float from desk.corporate_actions where kind = 'split' and resolved and available_at <= ${now} and ex_date <= ${etDate(now)}`),
+  ];
+}
+async function onNewBasis(sql: Q, now: Date, from: string, splits: Split[], bars: Map<string, Bar[]>): Promise<Map<string, Bar[]>> {
+  if (!splits.length) return bars;
+  const stored = await sql<
+    { id: string; d: string; at: Date }[]
+  >`select instrument_id id, session_date::text d, max(available_at) at from desk.daily_bars where instrument_id = any(${[...new Set(splits.map((s) => s.instrumentId))]}) and session_date >= ${from} and available_at <= ${now} and not imported and adjustment = 'split' group by 1, 2`;
+  const at = new Map(stored.map((r) => [`${r.id}|${r.d}`, r.at])),
+    today = etDate(now),
+    out = new Map(bars);
+  for (const id of new Set(splits.map((s) => s.instrumentId))) {
+    const own = bars.get(id);
+    if (!own) continue;
+    out.set(
+      id,
+      own.map((b) => {
+        const k = splitFactor(splits, id, b.date, at.get(`${id}|${b.date}`) ?? now, today);
+        return k === 1 ? b : { ...b, open: b.open / k, high: b.high / k, low: b.low / k, close: b.close / k, volume: b.volume * k };
+      }),
+    );
+  }
+  return out;
+}
+interface VolumeRow {
+  instrument_id: string;
+  feed: string;
+  d: string;
+  elapsed_min: number;
+  cum_volume: string;
+  end_at: Date;
+  available_at: Date;
+}
+/** Latest completed bar today, plus the same elapsed minute on earlier full sessions. */
+async function volumes(sql: Q, now: Date, today: string, prior: string[], filter: postgres.PendingQuery<any>): Promise<VolumeRow[]> {
+  const cur = await cached<VolumeRow[]>(
+    sql,
+    "volumes:now",
+    () => sql`select distinct on (b.instrument_id) b.instrument_id, b.feed, b.session_date::text d, b.elapsed_min, b.cum_volume, b.end_at, b.available_at from desk.intraday_bars b join desk.instruments i on i.id = b.instrument_id
+    where b.session_date = ${today} and b.bar_minutes = 15 and b.end_at <= ${now} and b.available_at <= ${now} ${filter} order by b.instrument_id, b.elapsed_min desc`,
+  );
+  if (!cur.length) return [];
+  const old = await cached<VolumeRow[]>(
+    sql,
+    "volumes:before",
+    () => sql`select instrument_id, feed, session_date::text d, elapsed_min, cum_volume, end_at, available_at from desk.intraday_bars
+    where session_date = any(${prior}::date[]) and elapsed_min = any(${[...new Set(cur.map((c) => c.elapsed_min))]}::int[]) and bar_minutes = 15 and available_at <= ${now} order by session_date, instrument_id, feed, elapsed_min`,
+  );
+  return [...old, ...cur];
+}
+const barCache = new Map<string, Map<string, Bar[]>>();
+/** Completed sessions rarely change, so rows are reused until the stored set visible at `now` differs. */
+async function dailyBars(sql: Q, now: Date, from: string, last: string): Promise<Map<string, Bar[]>> {
+  const where = sql`session_date between ${from} and ${last} and available_at <= ${now} and not imported and adjustment = 'split'`;
+  const [v] = await sql<
+    { db: string; n: string; at: string | null; sum: string | null }[]
+  >`select (select oid::text from pg_database where datname = current_database()) db, count(*) n, max(available_at)::text at, sum(close * (volume % 1009 + 1))::text sum from desk.daily_bars where ${where}`;
+  const key = [v!.db, from, last, v!.n, v!.at, v!.sum].join("|"),
+    hit = barCache.get(key);
+  if (hit) return hit;
+  const rows = await sql<
+    { id: string; feed: string; bars: [string, number, number, number, number, number][] }[]
+  >`select distinct on (instrument_id) instrument_id id, feed, jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars
+    from desk.daily_bars where ${where} group by instrument_id, feed order by instrument_id, max(session_date) desc, feed`;
+  const made = new Map(rows.map((r) => [r.id, r.bars.map(([date, open, high, low, close, volume]) => ({ date, open, high, low, close, volume }))]));
+  if (barCache.size > 7) barCache.delete(barCache.keys().next().value!);
+  barCache.set(key, made);
+  return made;
+}
+/** Everything here is limited to what had become available by `now`. */
+export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): Promise<Snapshot> {
+  const sessions = await loadSessions(sql, now),
+    state = marketState(now, sessions),
+    today = etDate(now);
+  const done = sessions.filter((s) => s.closeAt <= now),
+    from = done.at(-21)?.date ?? today,
+    last = done.at(-1)?.date ?? today,
+    filter = only ? sql`and (i.id = any(${only}) or i.is_benchmark)` : sql``;
+  const splits = await loadSplits(sql, now);
+  const [ins, bars, quotes, vols, halts, actions, elig, conn] = await Promise.all([
+    cached<{ id: string; symbol: string; issuer_id: string; sector: string | null; industry: string | null }[]>(
+      sql,
+      only ? "instruments:some" : "instruments",
+      () => sql`select i.id, i.symbol, i.issuer_id, coalesce(i.benchmark_sector, s.sector) sector, s.industry from desk.instruments i join desk.issuers s on s.id = i.issuer_id
+      where i.valid_from <= ${now} and (i.valid_to is null or i.valid_to > ${now}) and (i.is_benchmark or exists (select 1 from desk.daily_bars b where b.instrument_id = i.id) or exists (select 1 from desk.events e where e.issuer_id = i.issuer_id and e.stage <> 'superseded' and e.last_material_at > ${new Date(+now - 10 * 86_400_000)})) ${filter} order by i.id`,
+    ),
+    dailyBars(sql, now, from, last).then((b) => onNewBasis(sql, now, from, splits, b)),
+    sql<
+      { instrument_id: string; bid: string; ask: string; last: string; at: Date; feed: string }[]
+    >`select i.id instrument_id, q.bid, q.ask, q.last, q.at, q.feed from desk.instruments i cross join lateral
+      (select bid, ask, last, at, feed from desk.quotes where instrument_id = i.id and at <= ${now} and received_at <= ${now} and at > ${new Date(+now - 4 * 86_400_000)} order by at desc limit 1) q where i.valid_to is null ${filter}`,
+    state.session
+      ? volumes(
+          sql,
+          now,
+          today,
+          done
+            .filter((x) => !x.earlyClose)
+            .slice(-20)
+            .map((x) => x.date),
+          filter,
+        )
+      : Promise.resolve([]),
+    sql<
+      { instrument_id: string }[]
+    >`select distinct instrument_id from desk.halts where instrument_id is not null and halted_at <= ${now} and observed_at <= ${now} and (resume_at is null or resume_at > ${now}) and halted_at > ${new Date(+now - 30 * 86_400_000)}`,
+    sql<
+      { instrument_id: string }[]
+    >`select distinct instrument_id from desk.corporate_actions where not resolved and available_at <= ${now} and ex_date between ${from} and ${today}`,
+    cached<{ instrument_id: string; eligible: boolean; reasons: string[] }[]>(
+      sql,
+      "eligibility",
+      () => sql`select instrument_id, eligible, reasons from desk.eligibility where as_of = ${last} order by instrument_id`,
+    ),
+    sql<{ id: string; last_success: Date | null }[]>`select id, last_success from desk.connectors where id in ('halts','sim','calendar_events')`,
+  ]);
+  const barsBy = bars,
+    volBy = Map.groupBy(vols, (v) => v.instrument_id),
+    quoteBy = new Map(quotes.map((q) => [q.instrument_id, q])),
+    haltSet = new Set(halts.map((h) => h.instrument_id)),
+    actSet = new Set(actions.map((a) => a.instrument_id)),
+    eligBy = new Map(elig.map((e) => [e.instrument_id, e]));
+  const items = new Map<string, InstrumentMarket>();
+  for (const i of ins) {
+    const own = barsBy.get(i.id) ?? [];
+    const current = own.at(-1)?.date === last,
+      q = quoteBy.get(i.id),
+      vs = volBy.get(i.id) ?? [],
+      cur = vs.find((v) => v.d === today),
+      row = (v: (typeof vs)[number]) => ({
+        date: v.d,
+        feed: v.feed,
+        barMinutes: 15,
+        elapsed: v.elapsed_min,
+        cum: +v.cum_volume * splitFactor(splits, i.id, v.d, v.available_at, today),
+        complete: true,
+      });
+    const quote = q ? { bid: num(q.bid), ask: num(q.ask), last: num(q.last), at: q.at, feed: q.feed } : null,
+      mid = quote?.bid && quote.ask ? (quote.bid + quote.ask) / 2 : (quote?.last ?? null),
+      prior = current ? own.at(-1)!.close : null,
+      e = eligBy.get(i.id);
+    items.set(i.id, {
+      instrument: { id: i.id, symbol: i.symbol, issuerId: i.issuer_id, sector: i.sector, industry: i.industry },
+      bars: own,
+      n: current ? typicalRange(own) : null,
+      ma20: current && own.length >= 20 ? average(own.slice(-20).map((b) => b.close)) : null,
+      priorClose: prior,
+      swing: (above) => swingHigh(own, above)?.price ?? null,
+      quote,
+      relVolume: cur ? relativeVolume(row(cur), vs.filter((v) => v.d !== today).map(row), p.relVolumeMinSessions) : null,
+      volumeCutoff: cur?.end_at ?? null,
+      halted: haltSet.has(i.id),
+      unresolvedAction: actSet.has(i.id),
+      eligible: e?.eligible ?? null,
+      reasons: e?.reasons ?? [],
+      dayMove: mid && prior && quote && etDate(quote.at) === today ? mid / prior - 1 : null,
+    });
+  }
+  const move = (symbol: string) => [...items.values()].find((x) => x.instrument.symbol === symbol)?.dayMove ?? null,
+    sectorMove = new Map<string, number>();
+  for (const [sector, etf] of Object.entries(SECTOR_ETF)) {
+    const m = move(etf);
+    if (m !== null) sectorMove.set(sector, m);
+  }
+  const at = conn.filter((c) => c.id !== "calendar_events" && c.last_success).map((c) => +c.last_success!),
+    cal = conn.find((c) => c.id === "calendar_events")?.last_success;
+  return {
+    now,
+    sessions,
+    state,
+    haltAgeMin: at.length ? (+now - Math.max(...at)) / 60_000 : null,
+    spyMove: move("SPY"),
+    sectorMove,
+    items,
+    calendarCovered: !!cal && +now - +cal < 36 * 3600_000,
+    splits,
+  };
+}
+/** Last price observable before the release, or the preceding close outside regular hours. */
+export async function baselineFor(
+  sql: Q,
+  s: Snapshot,
+  instrumentId: string,
+  publishedAt: Date | null,
+): Promise<{ price: number; label: string; at: Date } | null> {
+  if (!publishedAt || publishedAt > s.now) return null;
+  const st = marketState(publishedAt, s.sessions);
+  if (st.session) {
+    const [b] = await sql<
+      { close: string; end_at: Date; available_at: Date }[]
+    >`select close, end_at, available_at from desk.intraday_bars where instrument_id = ${instrumentId} and end_at <= ${publishedAt} and session_date = ${st.session.date} and available_at <= ${s.now} order by end_at desc limit 1`;
+    if (b)
+      return {
+        price: +b.close / splitFactor(s.splits, instrumentId, st.session.date, b.available_at, etDate(s.now)),
+        label: "last price before the release",
+        at: b.end_at,
+      };
+  }
+  const prior = st.previous,
+    bar = prior && s.items.get(instrumentId)?.bars.find((b) => b.date === prior.date);
+  return bar ? { price: bar.close, label: "preceding regular close", at: prior.closeAt } : null;
+}
+export async function binaryInHold(sql: Q, s: Snapshot, issuerId: string, p: Params): Promise<string | null> {
+  const end = nthSession(etDate(s.now), p.holdSessions, s.sessions)?.date ?? addDays(etDate(s.now), 14);
+  const [e] = await sql<
+    { title: string; d: string }[]
+  >`select title, on_date::text d from desk.calendar_events where issuer_id = ${issuerId} and binary_risk and cancelled_at is null and available_at <= ${s.now} and on_date between ${etDate(s.now)} and ${end} order by on_date limit 1`;
+  return e ? `${e.title} on ${e.d} falls inside the planned hold` : null;
+}
+export function view(s: Snapshot, m: InstrumentMarket, o: { baseline: number | null; binary: string | null; manipulation?: boolean }): MarketView {
+  const q = m.quote,
+    mid = q?.bid && q.ask ? (q.bid + q.ask) / 2 : null,
+    open = s.state.session;
+  return {
+    phase: s.state.phase,
+    minutesSinceOpen: open ? minutes(open.openAt, s.now) : null,
+    minutesToClose: open ? minutes(s.now, open.closeAt) : null,
+    bid: q?.bid ?? null,
+    ask: q?.ask ?? null,
+    quoteAgeS: q ? (+s.now - +q.at) / 1000 : null,
+    haltAgeMin: s.haltAgeMin,
+    halted: m.halted,
+    priorClose: m.priorClose,
+    ma20: m.ma20,
+    extension: o.baseline && m.n && (q?.ask ?? mid) ? extension(q?.ask ?? mid!, o.baseline, m.n) : null,
+    relVolume: m.relVolume,
+    spy: s.spyMove,
+    sector: m.instrument.sector ? (s.sectorMove.get(m.instrument.sector) ?? null) : null,
+    eligible: m.eligible,
+    eligibilityReasons: m.reasons,
+    unresolvedAction: m.unresolvedAction,
+    manipulation: o.manipulation ?? false,
+    binaryInHold: o.binary,
+    calendarCovered: s.calendarCovered,
+    observationOnly: false,
+  };
+}
+export async function refreshEligibility(sql: Db, now: Date, p: Params, configId: string): Promise<number> {
+  const sessions = await loadSessions(sql, now),
+    done = sessions.filter((s) => s.closeAt <= now),
+    last = done.at(-1)?.date;
+  if (!last) return 0;
+  const rows = await sql<
+    {
+      id: string;
+      type: string;
+      status: string;
+      active: boolean;
+      tradable: boolean | null;
+      bars: [string, number, number, number, number, number][] | null;
+      feed: string | null;
+      unresolved: boolean;
+    }[]
+  >`
+    select i.id, i.security_type type, case when s.kind = 'spac' then 'a SPAC shell' else s.status end status, i.active, i.tradable, b.bars, b.feed, exists (select 1 from desk.corporate_actions c where c.instrument_id = i.id and not c.resolved and c.available_at <= ${now}) unresolved
+    from desk.instruments i join desk.issuers s on s.id = i.issuer_id
+    left join lateral (select feed, jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars from desk.daily_bars where instrument_id = i.id and session_date between ${done.at(-p.minSessions)?.date ?? last} and ${last} and available_at <= ${now} and not imported and adjustment = 'split' group by feed order by max(session_date) desc limit 1) b on true
+    where i.valid_to is null and not i.is_benchmark and b.bars is not null`;
+  const fixed = await onNewBasis(
+    sql,
+    now,
+    done.at(-p.minSessions)?.date ?? last,
+    await loadSplits(sql, now),
+    new Map(rows.map((r) => [r.id, (r.bars ?? []).map(([date, open, high, low, close, volume]) => ({ date, open, high, low, close, volume }))])),
+  );
+  const out = rows.map((r) => {
+    const bars = fixed.get(r.id)!,
+      e = eligibility(
+        {
+          bars,
+          securityType: r.type,
+          issuerStatus: r.status,
+          active: r.active,
+          tradable: r.tradable,
+          unresolvedAction: r.unresolved,
+          consolidated: ["sip", "sim"].includes(r.feed ?? ""),
+        },
+        p,
+      );
+    if (bars.at(-1)?.date !== last) {
+      e.eligible = false;
+      e.reasons.push("latest session missing");
+    }
+    return {
+      as_of: last,
+      instrument_id: r.id,
+      eligible: e.eligible,
+      reasons: e.reasons,
+      prior_close: e.priorClose,
+      median_dollar_volume: e.medianDollarVolume,
+      range_fraction: e.rangeFraction,
+      config_id: configId,
+    };
+  });
+  for (let i = 0; i < out.length; i += 2000) await sql`insert into desk.eligibility ${sql(out.slice(i, i + 2000))} on conflict do nothing`;
+  return out.length;
+}

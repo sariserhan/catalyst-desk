@@ -1,0 +1,72 @@
+import type { ReactNode } from "react";
+import { STAGE, STATE, type Tone } from "./format";
+const TONE: Record<Tone, string> = {
+    good: "bg-good-wash text-good",
+    open: "bg-open-wash text-open",
+    bad: "bg-bad-wash text-bad",
+    plain: "bg-raised text-soft",
+  },
+  MARK: Record<Tone, string> = { good: "✓", open: "?", bad: "✕", plain: "–" };
+export const Tag = ({ tone = "plain", children }: { tone?: Tone; children: ReactNode }) => (
+  <span className={`tag ${TONE[tone]}`}>
+    <span aria-hidden="true">{MARK[tone]}</span>
+    {children}
+  </span>
+);
+export const StateTag = ({ state }: { state: string }) => <Tag tone={STATE[state]?.tone}>{STATE[state]?.label ?? state}</Tag>;
+export const StageTag = ({ stage }: { stage: string }) => <Tag tone={STAGE[stage]?.tone}>{STAGE[stage]?.label ?? stage}</Tag>;
+export const Section = ({ title, children, aside, id }: { title: string; children: ReactNode; aside?: ReactNode; id?: string }) => (
+  <section id={id} className="border-t pt-4" aria-label={title}>
+    <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+      <h2>{title}</h2>
+      {aside && <div className="text-sm text-soft">{aside}</div>}
+    </div>
+    {children}
+  </section>
+);
+export const Points = ({ items, tone, empty }: { items: string[]; tone: Tone; empty: string }) =>
+  items.length ? (
+    <ul className="space-y-1.5 text-sm">
+      {items.map((x) => (
+        <li key={x} className="flex gap-2">
+          <span aria-hidden="true" className={tone === "good" ? "text-good" : tone === "bad" ? "text-bad" : "text-open"}>
+            {MARK[tone]}
+          </span>
+          <span>{x}</span>
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <p className="text-sm text-soft">{empty}</p>
+  );
+export const Facts = ({ items }: { items: [string, ReactNode][] }) => (
+  <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm">
+    {items.map(([k, v]) => (
+      <div key={k} className="contents">
+        <dt className="text-soft">{k}</dt>
+        <dd className="min-w-0 break-words">{v}</dd>
+      </div>
+    ))}
+  </dl>
+);
+export const Out = ({ href, children }: { href: string | null; children: ReactNode }) =>
+  href && /^https?:\/\//.test(href) ? (
+    <a className="link" href={href} target="_blank" rel="noopener noreferrer nofollow">
+      {children}
+    </a>
+  ) : (
+    <>{children}</>
+  );
+export const Mark = ({ text }: { text: string }) => (
+  <>
+    {text.split(/⟦|⟧/).map((x, i) =>
+      i % 2 ? (
+        <mark key={i} className="bg-open-wash text-ink">
+          {x}
+        </mark>
+      ) : (
+        x
+      ),
+    )}
+  </>
+);

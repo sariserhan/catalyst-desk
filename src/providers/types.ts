@@ -1,0 +1,150 @@
+import type { DocumentInput } from "@/engine/ingest";
+import type { Env } from "@/server/env";
+import type { Fetcher } from "./http";
+export interface DirectoryRow {
+  symbol: string;
+  name: string;
+  exchange: string;
+  securityType: string;
+  bankrupt: boolean;
+  cik?: string | null;
+}
+export interface BarRow {
+  symbol: string;
+  start: Date;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  feed: string;
+  adjustment: string;
+  timeframe: "day" | "15min";
+}
+export interface QuoteRow {
+  symbol: string;
+  feed: string;
+  bid: number | null;
+  ask: number | null;
+  last: number | null;
+  at: Date;
+}
+export interface HaltRow {
+  symbol: string;
+  code: string;
+  haltedAt: Date;
+  resumeAt: Date | null;
+}
+export interface AttentionRow {
+  source: string;
+  symbol: string;
+  mentions: number | null;
+  rank: number | null;
+  upvotes: number | null;
+  priorMentions: number | null;
+  priorRank: number | null;
+  detail: Record<string, unknown>;
+}
+export interface FactRow {
+  cik: string;
+  concept: string;
+  start: string | null;
+  end: string;
+  value: number;
+  unit: string;
+  form: string;
+  accession: string;
+  filed: string;
+}
+export interface ActionRow {
+  symbol: string;
+  kind: "split" | "dividend";
+  exDate: string;
+  ratio: number | null;
+  cash: number | null;
+}
+export interface FeedRow {
+  id: string;
+  name: string;
+  url: string;
+  issuerId: string | null;
+}
+export interface SessionRow {
+  date: string;
+  openAt: Date;
+  closeAt: Date;
+}
+export interface CikRow {
+  cik: string;
+  symbol: string;
+  name: string;
+}
+export interface ProfileRow {
+  cik: string;
+  /** Empty when the SEC has assigned none. */
+  sic: string;
+}
+/** A provider's own figure. Null means it gave none in US dollars, and nothing is worked out in its place. */
+export interface CapRow {
+  symbol: string;
+  value: number | null;
+  asOf: string;
+}
+export interface Batch {
+  ciks?: CikRow[];
+  profiles?: ProfileRow[];
+  caps?: CapRow[];
+  documents?: Record<string, DocumentInput[]>;
+  directory?: DirectoryRow[];
+  bars?: BarRow[];
+  quotes?: QuoteRow[];
+  halts?: HaltRow[];
+  attention?: AttentionRow[];
+  facts?: FactRow[];
+  sessions?: SessionRow[];
+  actions?: ActionRow[];
+  cursor?: Record<string, unknown>;
+  bytes: number;
+  records: number;
+  unchanged?: boolean;
+  /** Work remains, so run again this soon instead of waiting for the usual interval. */
+  againS?: number;
+  notes?: string[];
+  observedAt?: Date | null;
+}
+export interface FocusRow {
+  symbol: string;
+  cik: string | null;
+  capAsOf: string | null;
+}
+export interface Context {
+  fetch: Fetcher;
+  env: Env;
+  now: Date;
+  cursor: Record<string, unknown>;
+  symbols: string[];
+  ciks: string[];
+  /** Watched names, then eligible ones by dollar volume. */
+  focus?: FocusRow[];
+  /** Every common-stock filer without an industry yet, focus first. */
+  unprofiled?: string[];
+  /** True when a headline clearly names a listed company. */
+  mentions?: (title: string) => boolean;
+  /** Regular trading is open, so background work should stay small. */
+  busy?: boolean;
+  watches: string[];
+  deadline: number;
+  feeds?: FeedRow[];
+  screen?: { price: number; dollarVolume: number };
+}
+export interface Adapter {
+  id: string;
+  label: string;
+  everyS: number;
+  priority: number;
+  needs: (keyof Env)[];
+  coverage: string;
+  terms: string;
+  when?: "session" | "weekday";
+  run(ctx: Context): Promise<Batch>;
+}

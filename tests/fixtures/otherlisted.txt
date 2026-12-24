@@ -1,0 +1,43 @@
+ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol
+A|Agilent Technologies, Inc. Common Stock|N|A|N|100|N|A
+AIS|VistaShares Artificial Intelligence Supercycle ETF|P|AIS|Y|100|N|AIS
+ARMK|Aramark Common Stock|N|ARMK|N|100|N|ARMK
+BAMG|Brookstone Growth Stock ETF|Z|BAMG|Y|100|N|BAMG
+BITH|3x Bitcoin ETF|Z|BITH|Y|100|N|BITH
+BUFH|FT Vest Laddered Max Buffer ETF|Z|BUFH|Y|100|N|BUFH
+CGFS|CG Flagship Equity ETF|Z|CGFS|Y|100|N|CGFS
+COTY|Coty Inc. Class A Common Stock|N|COTY|N|100|N|COTY
+CWT|Watermark Utilities Common Stock|N|CWT|N|100|N|CWT
+DHR|Danaher Corporation Common Stock|N|DHR|N|100|N|DHR
+EAT|Brinker International, Inc. Common Stock|N|EAT|N|100|N|EAT
+EPRT|Essential Properties Realty Trust, Inc. Common Stock|N|EPRT|N|100|N|EPRT
+FCUS|Pinnacle Focused Opportunities ETF|P|FCUS|Y|100|N|FCUS
+FLOC|Flowco Holdings Inc. Class A Common Stock|N|FLOC|N|100|N|FLOC
+GALX|VistaShares Space Supercycle ETF|P|GALX|Y|100|N|GALX
+GPGI|GPGI, Inc. Class A Common Stock|N|GPGI|N|100|N|GPGI
+HGER|Harbor Commodity All-Weather Strategy ETF|N|HGER|Y|100|N|HGER
+IBLC|iShares Blockchain and Tech ETF|P|IBLC|Y|100|N|IBLC
+INTL|Main International ETF|Z|INTL|Y|100|N|INTL
+JANZ|TrueShares Structured Outcome (January) ETF|Z|JANZ|Y|100|N|JANZ
+KBFR|Innovator U.S. Small Cap Managed 10 Buffer ETF|P|KBFR|Y|100|N|KBFR
+LEGO.W|Legato Merger Corp. IV Redeemable Warrants, each whole warrant exercisable to purchase one ordinary share at an exercise price of $11.50 per share|A|LEGO.WS|N|100|N|LEGO+
+MARW|AllianzIM U.S. Large Cap Buffer20 Mar ETF|Z|MARW|Y|100|N|MARW
+MMK|State Street Prime Money Market ETF|N|MMK|Y|100|N|MMK
+MXI|iShares Global Materials ETF|P|MXI|Y|100|N|MXI
+NTEST|NYSE Tick Pilot Test Sym-Control|N|NTEST|N|100|Y|NTEST
+ONX|Tradr 2X Long ON Daily ETF|Z|ONX|Y|100|N|ONX
+PFLT|PennantPark Floating Rate Capital Ltd. Common Stock|N|PFLT|N|100|N|PFLT
+PSCX|Pacer Swan SOS Conservative (January) ETF|Z|PSCX|Y|100|N|PSCX
+QVMS|Invesco S&P SmallCap 600 QVM Multi-factor ETF|P|QVMS|Y|100|N|QVMS
+ROBN|T-Rex 2X Long HOOD Daily Target ETF|Z|ROBN|Y|100|N|ROBN
+SCMC|Sterling Capital Multi-Strategy Income ETF|Z|SCMC|Y|100|N|SCMC
+SLVK|3x Silver ETF|Z|SLVK|Y|100|N|SLVK
+SPXV|ProShares S&P 500 Ex-Health Care ETF|P|SPXV|Y|100|N|SPXV
+TDAQ|TappAlpha Innovation 100 Growth & Daily Income ETF|Z|TDAQ|Y|100|N|TDAQ
+TONT.W|Graf Global Corp. Warrants, each whole warrant exercisable for one Class A ordinary share at an exercise price of $11.50 per share|A|TONT.WS|N|100|N|TONT+
+UHT|Universal Health Realty Income Trust Common Stock|N|UHT|N|100|N|UHT
+VIA|Via Transportation, Inc. Class A Common Stock|N|VIA|N|100|N|VIA
+WGO|Winnebago Industries, Inc. Common Stock|N|WGO|N|100|N|WGO
+XMMO|Invesco S&P MidCap Momentum ETF|P|XMMO|Y|100|N|XMMO
+ZIP|ZipRecruiter, Inc. Class A Common Stock|N|ZIP|N|100|N|ZIP
+File Creation Time: 1224202612:11||||||

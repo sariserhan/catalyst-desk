@@ -1,0 +1,127 @@
+import { discussionSpike } from "@/domain/attention";
+import { minutes, nthSession, etDate } from "@/domain/time";
+import type { Params } from "@/domain/config";
+import type { Db } from "@/server/db";
+import { evaluateEvent, type Evaluated } from "./evaluate";
+import { alert, processPositions } from "./journal";
+import { snapshot, type Snapshot } from "./market";
+import { markEquity, trackOutcomes } from "./outcomes";
+import { runShadow } from "./shadow";
+import { refreshWatchlist } from "./watchlist";
+
+const HOUR = 3600_000;
+/** Rumors are rechecked at 2, 24 and 72 hours and lapse after three quiet sessions. */
+async function maintainEvents(sql: Db, s: Snapshot) {
+  const open = await sql<
+    { id: string; stage: string; first_detected_at: Date; last_material_at: Date; milestone_at: Date | null; recheck_at: Date | null }[]
+  >`select id, stage, first_detected_at, last_material_at, milestone_at, recheck_at from desk.events where stage in ('unverified','reported') and first_detected_at <= ${s.now}`;
+  for (const e of open) {
+    const end = nthSession(etDate(e.last_material_at), 3, s.sessions)?.closeAt;
+    if (end && s.now >= end && !(e.milestone_at && e.milestone_at > s.now)) {
+      await sql`update desk.events set stage = 'expired', expires_at = ${s.now} where id = ${e.id}`;
+      await sql`insert into desk.event_transitions (event_id, from_stage, to_stage, cause, at) values (${e.id}, ${e.stage}, 'expired', 'three sessions without new evidence', ${s.now})`;
+    } else if (e.recheck_at && e.recheck_at <= s.now) {
+      const next = [2, 24, 72].map((h) => new Date(+e.first_detected_at + h * HOUR)).find((d) => d > s.now) ?? null;
+      await sql`insert into desk.jobs (dedupe_key, kind, payload, run_after) values (${`recheck:${e.id}:${e.recheck_at.toISOString()}`}, 'recheck', ${sql.json({ eventId: e.id })}, ${s.now}) on conflict do nothing`;
+      await sql`update desk.events set recheck_at = ${next} where id = ${e.id}`;
+    }
+  }
+  // One verified hop. The related issuer starts with no claim of its own, so it can only be a lead.
+  await sql`with fresh as (select e.id, e.title, e.first_public_at, r.id rid, r.to_issuer, r.effect, r.mechanism from desk.events e join desk.relationships r on r.from_issuer = e.issuer_id and r.status = 'verified' and r.available_at <= ${s.now} and r.stated_on > ${new Date(+s.now - 730 * 86_400_000)}
+      where e.relation = 'direct' and e.stage = 'confirmed' and e.last_material_at > ${new Date(+s.now - 3 * 86_400_000)} and e.first_detected_at <= ${s.now}),
+    made as (insert into desk.events (issuer_id, family, subject_key, title, relation, parent_event_id, relationship_id, stage, direction, first_public_at, first_detected_at, last_material_at)
+      select to_issuer, 'related', 'parent:' || id, 'Possible read-through: ' || title, 'second_order', id, rid, 'unverified', case effect when 'same' then 'mixed' else 'unknown' end, first_public_at, ${s.now}, ${s.now} from fresh on conflict do nothing returning id)
+    insert into desk.event_transitions (event_id, to_stage, cause, at) select id, 'unverified', 'verified relationship to a confirmed event', ${s.now} from made`;
+}
+async function eventAlerts(sql: Db, s: Snapshot, since: Date) {
+  const rows = await sql<
+    { id: string; event_id: string; to_stage: string; title: string; symbol: string }[]
+  >`select distinct on (t.id) t.id, t.event_id, t.to_stage, e.title, i.symbol from desk.event_transitions t join desk.events e on e.id = t.event_id join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null
+    where t.at > ${since} and t.at <= ${s.now} and t.to_stage in ('confirmed','denied','disputed') and e.relation = 'direct'`;
+  for (const r of rows)
+    await alert(
+      sql,
+      {
+        key: `event:${r.event_id}:${r.to_stage}`,
+        kind: "event",
+        severity: r.to_stage === "confirmed" ? "info" : "notice",
+        title: `${r.symbol}: ${r.to_stage}`,
+        body: r.title,
+        eventId: r.event_id,
+      },
+      s.now,
+    );
+  // Distinct origins only: reposts of one story count once.
+  const talk = await sql<
+    { issuer_id: string; symbol: string; day: number; n: number }[]
+  >`with x as (select i.issuer_id, floor(extract(epoch from ${s.now}::timestamptz - d.available_at) / 86400)::int as day, count(distinct d.origin_group_id)::int n from desk.documents d join desk.document_issuers i on i.document_id = d.id and i.status = 'linked' join desk.sources o on o.id = d.source_id and o.tier = 'social'
+      where d.available_at > ${new Date(+s.now - 8 * 86_400_000)} and d.available_at <= ${s.now} group by 1, 2) select x.*, n.symbol from x join desk.instruments n on n.issuer_id = x.issuer_id and n.valid_to is null where x.issuer_id in (select issuer_id from x where day = 0 and n >= 5)`;
+  const [began] = talk.length
+      ? await sql<{ at: Date | null }[]>`select min(d.available_at) at from desk.documents d join desk.sources o on o.id = d.source_id and o.tier = 'social'`
+      : [],
+    history = began?.at ? Math.min(7, Math.floor((+s.now - +began.at) / 86_400_000)) : 0;
+  for (const [, xs] of Map.groupBy(talk, (t) => t.issuer_id)) {
+    const r = discussionSpike(
+      xs.find((x) => x.day === 0)!.n,
+      Array.from({ length: history }, (_, i) => xs.find((x) => x.day === i + 1)?.n ?? 0),
+    );
+    if (r.spike)
+      await alert(
+        sql,
+        {
+          key: `talk:${xs[0]!.issuer_id}:${etDate(s.now)}`,
+          kind: "discussion",
+          severity: "info",
+          title: `${xs[0]!.symbol}: unusual public discussion`,
+          body: `${xs.find((x) => x.day === 0)!.n} separate origins in a day, against a usual ${r.usual}. This is a reason to look, not confirmation.`,
+        },
+        s.now,
+      );
+  }
+  const moved = await sql<{ instrument_id: string; alert_move: string }[]>`select instrument_id, alert_move from desk.watchlist where alert_move is not null`;
+  for (const w of moved) {
+    const m = s.items.get(w.instrument_id);
+    if (m?.dayMove !== null && m && Math.abs(m.dayMove!) >= Number(w.alert_move))
+      await alert(
+        sql,
+        {
+          key: `move:${w.instrument_id}:${etDate(s.now)}`,
+          kind: "move",
+          severity: "notice",
+          title: `${m.instrument.symbol} moved ${(m.dayMove! * 100).toFixed(1)}% today`,
+          body: "This passed the threshold you set.",
+        },
+        s.now,
+      );
+  }
+}
+/** One finite pass over stored data. It performs no network requests. */
+export async function runCycle(
+  sql: Db,
+  now: Date,
+  cfg: { id: string; params: Params },
+  o: { since: Date; shadow: boolean; deadline?: number },
+): Promise<{ snapshot: Snapshot; evaluated: Evaluated[] }> {
+  const s = await snapshot(sql, now, cfg.params);
+  // Risk on open positions always comes before anything new.
+  await processPositions(sql, s, cfg);
+  await maintainEvents(sql, s);
+  const events = await sql<
+    { id: string }[]
+  >`select id from desk.events where first_detected_at <= ${now} and stage <> 'superseded' and (last_material_at > ${new Date(+now - 10 * 86_400_000)} or milestone_at > ${now}) order by last_material_at desc limit 150`;
+  const evaluated: Evaluated[] = [];
+  for (const e of events) {
+    if (o.deadline && Date.now() > o.deadline) break;
+    const r = await evaluateEvent(sql, e.id, s, cfg);
+    if (r) evaluated.push(r);
+  }
+  if (o.shadow) {
+    await runShadow(sql, s, cfg, new Set(evaluated.filter((e) => e.state === "paper_candidate").map((e) => e.eventId)));
+    await markEquity(sql, s);
+  }
+  await trackOutcomes(sql, s);
+  await eventAlerts(sql, s, o.since);
+  if (o.shadow) await refreshWatchlist(sql, s);
+  return { snapshot: s, evaluated };
+}
+export const dueShadow = (last: Date | null, now: Date) => !last || minutes(last, now) >= 15 || Math.floor(+now / 900_000) !== Math.floor(+last / 900_000);

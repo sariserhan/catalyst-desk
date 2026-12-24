@@ -1,0 +1,21 @@
+# Saves and test-restores one copy of the research database. Started by catalyst-backup.timer.
+# Logs:     journalctl --user -u catalyst-backup
+[Unit]
+Description=Catalyst Desk daily backup
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ssari/projects/catalystdesk
+Environment=APP_MODE=research
+Environment=pnpm_config_verify_deps_before_run=false
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/pnpm db:backup:daily
+# After a reboot the database may not be up yet.
+Restart=on-failure
+RestartSec=10min
+TimeoutStartSec=30min
+Nice=10
+UMask=0077
+NoNewPrivileges=true

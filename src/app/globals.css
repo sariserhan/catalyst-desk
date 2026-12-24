@@ -1,0 +1,128 @@
+@import "@fontsource-variable/public-sans/index.css";
+@import "tailwindcss";
+@theme inline {
+  --font-sans: "Public Sans Variable", system-ui, sans-serif;
+  --color-canvas: var(--canvas);
+  --color-raised: var(--raised);
+  --color-ink: var(--ink);
+  --color-soft: var(--soft);
+  --color-rule: var(--rule);
+  --color-good: var(--good);
+  --color-open: var(--open);
+  --color-bad: var(--bad);
+  --color-good-wash: var(--good-wash);
+  --color-open-wash: var(--open-wash);
+  --color-bad-wash: var(--bad-wash);
+}
+:root {
+  color-scheme: light;
+  --canvas: #fbf9f4;
+  --raised: #f3f0e8;
+  --ink: #1c1d1b;
+  --soft: #5c5e58;
+  --rule: #dcd8cc;
+  --good: #0b6b62;
+  --open: #875200;
+  --bad: #9c3522;
+  --good-wash: #e0eeea;
+  --open-wash: #f6ead2;
+  --bad-wash: #f6e1db;
+  --s1: #2a78d6;
+  --s2: #eb6834;
+  --s3: #4a3aa7;
+  --s4: #e87ba4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --canvas: #191a18;
+    --raised: #232421;
+    --ink: #ecebe5;
+    --soft: #a9aaa2;
+    --rule: #3a3b36;
+    --good: #6fc4b7;
+    --open: #e0ae5c;
+    --bad: #ee9480;
+    --good-wash: #1d3330;
+    --open-wash: #3a2f1a;
+    --bad-wash: #40241d;
+    --s1: #3987e5;
+    --s2: #d95926;
+    --s3: #9085e9;
+    --s4: #d55181;
+  }
+}
+@layer base {
+  * {
+    border-color: var(--rule);
+  }
+  html {
+    background: var(--canvas);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  body {
+    @apply text-[15px] leading-6 antialiased;
+  }
+  h1 {
+    @apply text-2xl leading-8 font-semibold tracking-tight text-balance;
+  }
+  h2 {
+    @apply text-base font-semibold;
+  }
+  h3 {
+    @apply text-sm font-semibold;
+  }
+  :focus-visible {
+    outline: 2px solid var(--good);
+    outline-offset: 2px;
+  }
+  a.link,
+  .link {
+    @apply underline decoration-rule underline-offset-4 hover:decoration-current;
+  }
+  summary {
+    cursor: pointer;
+  }
+}
+@layer components {
+  .btn {
+    @apply inline-flex min-h-9 items-center justify-center rounded-md border border-rule bg-canvas px-3 text-sm font-medium hover:bg-raised disabled:opacity-50;
+  }
+  .btn-main {
+    @apply border-ink bg-ink text-canvas hover:bg-ink hover:opacity-90;
+  }
+  .field {
+    @apply min-h-9 w-full rounded-md border border-rule bg-canvas px-2.5 text-sm;
+  }
+  textarea.field {
+    @apply py-2;
+  }
+  .tag {
+    @apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap;
+  }
+  .table {
+    @apply w-full text-left text-sm;
+  }
+  .table th {
+    @apply border-b py-1.5 pr-4 text-xs font-medium text-soft;
+  }
+  .table td {
+    @apply border-b py-1.5 pr-4 align-top;
+  }
+  /* Chart text is drawn in viewBox units, so it shrinks and grows with the chart. These keep it readable. */
+  .chart text {
+    @apply max-sm:text-[22px] lg:text-[11px];
+  }
+  .scroll {
+    @apply max-w-full overflow-x-auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

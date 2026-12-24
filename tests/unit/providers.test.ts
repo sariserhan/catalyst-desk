@@ -1,0 +1,251 @@
+import { parseFeed } from "@/providers/parse";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { envSchema } from "@/server/env";
+import { ProviderError, type Fetcher } from "@/providers/http";
+import {
+  adanos,
+  parseMarketCap,
+  KEYED_ADAPTERS,
+  parseBars,
+  parseCompanyFacts,
+  parseCurrentFilings,
+  parseFinnhub,
+  parseOwnership,
+  parseQuotes,
+  parseSam,
+} from "@/providers/keyed";
+import { FEEDS, parseDirectory, parseHalts, PUBLIC_ADAPTERS, securityType } from "@/providers/public";
+import type { Context } from "@/providers/types";
+import { Throttle } from "@/runner/quota";
+const fx = (f: string) => readFileSync(`tests/fixtures/${f}`, "utf8");
+const ok = (body: string) => ({ status: 200, body, bytes: body.length, headers: {}, notModified: false });
+const ctx = (fetch: Fetcher, o: Partial<Context> = {}): Context => ({
+  fetch,
+  env: envSchema.parse({
+    SEC_USER_AGENT: "t a@b.co",
+    ALPACA_API_KEY_ID: "k",
+    ALPACA_API_SECRET_KEY: "s",
+    ADANOS_API_KEY: "k",
+    FINNHUB_API_KEY: "k",
+    SAM_GOV_API_KEY: "k",
+  }),
+  now: new Date("2026-12-24T15:00:00Z"),
+  cursor: {},
+  symbols: ["AAA"],
+  ciks: [],
+  watches: ["Acme"],
+  deadline: Date.now() + 5000,
+  ...o,
+});
+const adapter = (id: string) => [...PUBLIC_ADAPTERS, ...KEYED_ADAPTERS].find((a) => a.id === id)!;
+
+describe("captured public responses", () => {
+  it("halts, including resumption", () => {
+    const h = parseHalts(fx("halts.xml"));
+    expect(h).toHaveLength(8);
+    expect(h[0]!.haltedAt.toISOString()).toBe("2026-12-24T17:41:15.000Z");
+    expect(h[0]!.resumeAt?.toISOString()).toBe("2026-12-24T17:46:15.000Z");
+  });
+  it("directory types", () => {
+    const rows = [...parseDirectory(fx("nasdaqlisted.txt"), "nasdaq"), ...parseDirectory(fx("otherlisted.txt"), "other")];
+    expect(new Set(rows.map((r) => r.securityType)).size).toBeGreaterThan(2);
+    expect(rows.some((r) => /test/i.test(r.name) && /TXSE/.test(r.name))).toBe(false);
+    expect([
+      securityType("X - Warrants", false),
+      securityType("X American Depositary Shares", false),
+      securityType("X Common Stock", false),
+      securityType("X Something", false),
+    ]).toEqual(["warrant", "adr", "common", "unknown"]);
+  });
+  it("attention and trials", async () => {
+    const a = await adapter("apewisdom").run(ctx(async () => ok(fx("apewisdom.json"))));
+    expect(a.attention![0]).toMatchObject({ symbol: "SPY", mentions: 264, priorMentions: 257 });
+    const t = await adapter("clinicaltrials").run(ctx(async () => ok(fx("trials.json"))));
+    expect(t.documents!.clinicaltrials![0]).toMatchObject({ publishedAt: null, publishedDate: "2026-08-06" });
+  });
+});
+describe("documented shapes", () => {
+  it("SEC current filings and ownership codes", () => {
+    const f = parseCurrentFilings(
+      `<feed><entry><title>8-K - ACME CORP (0000012345) (Filer)</title><link rel="alternate" href="https://www.sec.gov/Archives/edgar/data/12345/x-index.htm"/><updated>2026-12-24T09:31:00-05:00</updated><id>urn:tag:sec.gov,2008:accession-number=0000012345-26-000001</id></entry></feed>`,
+    );
+    expect(f[0]).toMatchObject({ form: "8-K", cik: "0000012345", accession: "0000012345-26-000001" });
+    const form = (code: string) =>
+      parseOwnership(
+        `<ownershipDocument><issuer><issuerCik>12345</issuerCik></issuer><reportingOwner><reportingOwnerId><rptOwnerName>DOE J</rptOwnerName></reportingOwnerId></reportingOwner><nonDerivativeTable><nonDerivativeTransaction><transactionDate><value>2026-12-22</value></transactionDate><transactionCoding><transactionCode>${code}</transactionCode></transactionCoding><transactionAmounts><transactionShares><value>100</value></transactionShares><transactionPricePerShare><value>10</value></transactionPricePerShare><transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts></nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>`,
+      );
+    expect([form("P").purchase, form("A").purchase, form("M").purchase]).toEqual([true, false, false]);
+  });
+  it("SEC facts, Alpaca, Finnhub and SAM.gov", () => {
+    expect(
+      parseCompanyFacts(
+        JSON.stringify({
+          cik: 1,
+          facts: {
+            "us-gaap": { Revenues: { units: { USD: [{ start: "2025-01-01", end: "2025-12-31", val: 5, form: "10-K", accn: "a", filed: "2026-02-01" }] } } },
+          },
+        }),
+      )[0],
+    ).toMatchObject({ concept: "revenue", filed: "2026-02-01" });
+    expect(parseBars('{"bars":{"A":[{"t":"2026-12-23T05:00:00Z","o":1,"h":2,"l":1,"c":2,"v":9}]},"next_page_token":null}', "sip", "day").rows).toHaveLength(1);
+    expect(parseQuotes('{"quotes":{"A":{"t":"2026-12-24T15:00:00Z","bp":0,"ap":2}}}')[0]).toMatchObject({ bid: null, ask: 2, feed: "iex" });
+    expect(parseFinnhub('[{"id":1,"datetime":0,"headline":"h","url":"javascript:x"}]')[0]).toMatchObject({ publishedAt: null, url: null });
+    const s = parseSam(
+      JSON.stringify({
+        totalRecords: 1,
+        opportunitiesData: [
+          { noticeId: "n", title: "Radar", type: "Award Notice", postedDate: "2026-12-23", award: { amount: "500", awardee: { name: "Acme" } } },
+        ],
+      }),
+    )[0]!;
+    expect(s.excerpt).toMatch(/obligated not stated/);
+    expect(s.publishedAt).toBeNull();
+  });
+  it("keeps short extracts from X and Reddit without user names", async () => {
+    const r = await adanos(
+      ctx(async () =>
+        ok(
+          JSON.stringify({
+            ticker: "TSLA",
+            mentions: 5,
+            top_tweets: [{ text_snippet: "@someone says $TSLA is up", author: "stockguru", likes: 9, created_at: "2026-12-24T10:00:00Z" }],
+          }),
+        ),
+      ),
+      "x",
+      "TSLA",
+    );
+    expect(r.rows[0]!.detail.extracts).toEqual([{ text: "@… says $TSLA is up", where: "X", votes: 9, at: "2026-12-24T10:00:00.000Z" }]);
+    expect(JSON.stringify(r.rows)).not.toMatch(/stockguru|someone/);
+  });
+  it("uses a market value only when it is stated in dollars", () => {
+    expect(parseMarketCap('{"currency":"USD","marketCapitalization":12.5}')).toBe(12_500_000);
+    expect(parseMarketCap('{"currency":"TWD","marketCapitalization":55624919}')).toBeNull();
+    expect(parseMarketCap("{}")).toBeNull();
+  });
+  it("Adanos sends its own key only", async () => {
+    const seen: Record<string, string>[] = [];
+    const r = await adanos(
+      ctx(async (_u, o) => {
+        seen.push(o!.headers!);
+        return ok('[{"ticker":"TSLA","mentions":5}]');
+      }),
+      "x",
+    );
+    expect(r.rows[0]).toMatchObject({ symbol: "TSLA", rank: 1 });
+    expect(Object.keys(seen[0]!)).toEqual(["X-API-Key"]);
+  });
+});
+describe("failure", () => {
+  it.each(["halts", "directory", "hackernews", "apewisdom", "clinicaltrials", "alpaca_quotes", "alpaca_calendar", "finnhub", "sam"])(
+    "%s refuses an error page served as 200",
+    (id) => expect(adapter(id).run(ctx(async () => ok("<html>Access Denied</html>")))).rejects.toBeInstanceOf(ProviderError),
+  );
+  it("one bad feed leaves the others working", async () => {
+    const r = await adapter("announcements").run(
+      ctx(async (u) => {
+        if (u.includes("nasa")) throw new ProviderError("timeout", "x");
+        return ok(fx("fed.xml"));
+      }),
+    );
+    expect(r.notes).toEqual(["NASA news releases: timeout"]);
+    expect(Object.keys(r.documents!)).toHaveLength(FEEDS.length - 1);
+  });
+  it("never requests more than 30 quotes", async () => {
+    let url = "";
+    await adapter("alpaca_quotes").run(
+      ctx(
+        async (u) => {
+          url = u;
+          return ok('{"quotes":{}}');
+        },
+        { symbols: Array.from({ length: 50 }, (_, i) => `S${i}`) },
+      ),
+    );
+    expect(new URL(url).searchParams.get("symbols")!.split(",")).toHaveLength(30);
+  });
+  it("paces requests", async () => {
+    let t = 0;
+    const th = new Throttle(
+      2,
+      1000,
+      () => t,
+      async (ms) => {
+        t += ms;
+      },
+    );
+    for (let i = 0; i < 5; i++) await th.take();
+    expect(t).toBeGreaterThanOrEqual(2000);
+  });
+});
+
+it("allows a doctype quoted inside an article but not a real one", () => {
+  const feed = (x: string) => `<rss><channel><item><title>A</title><guid>1</guid><description>${x}</description></item></channel></rss>`;
+  expect(parseFeed(feed("<![CDATA[<!DOCTYPE html><p>Hello</p>]]>"))).toHaveLength(1);
+  expect(() => parseFeed(`<!DOCTYPE x [<!ENTITY a SYSTEM "file:///etc/passwd">]>${feed("&a;")}`)).toThrow(/refused/);
+});
+describe("market screen", () => {
+  const symbols = Array.from({ length: 700 }, (_, i) => `S${i}`),
+    now = new Date("2026-12-24T18:40:00Z"),
+    asked: { n: number; days: number }[] = [];
+  const fetch: Fetcher = async (url) => {
+    const q = new URL(String(url)).searchParams,
+      list = q.get("symbols")!.split(","),
+      days = Math.round((+new Date(q.get("end")!) - +new Date(q.get("start")!)) / 86_400_000);
+    asked.push({ n: list.length, days });
+    // Only every hundredth name trades enough to matter.
+    const bars = Object.fromEntries(
+      list.map((s) => [
+        s,
+        Array.from({ length: 20 }, (_, i) => ({
+          t: new Date(+now - (21 - i) * 86_400_000).toISOString(),
+          o: 50,
+          h: 51,
+          l: 49,
+          c: 50,
+          v: Number(s.slice(1)) % 100 ? 1_000 : 2_000_000,
+        })),
+      ]),
+    );
+    return ok(JSON.stringify({ bars, next_page_token: null }));
+  };
+  const run = (cursor: Record<string, unknown>, ms = 60_000) =>
+    adapter("alpaca_universe").run(ctx(fetch, { symbols, now, cursor, deadline: Date.now() + ms, screen: { price: 10, dollarVolume: 50_000_000 } }));
+  it("keeps liquid names, fetches long history once, and rests until the next day", async () => {
+    const a = await run({});
+    expect(new Set(a.bars!.map((b) => b.symbol)).size).toBe(7);
+    expect(a.cursor).toMatchObject({ day: "2026-12-24", next: 700 });
+    expect(a.againS).toBeUndefined();
+    asked.length = 0;
+    expect(await run(a.cursor!)).toMatchObject({ unchanged: true });
+    expect(asked).toEqual([]);
+    await run({ ...a.cursor, day: "2026-12-23" });
+    expect(asked.every((x) => x.days === 35)).toBe(true);
+  });
+  it("stops before the deadline and continues from the same place", async () => {
+    const b = await run({ day: "2026-12-24", next: 600, kept: [] }, 1_000);
+    expect(b).toMatchObject({ againS: 5, cursor: { next: 600 } });
+    expect((await run(b.cursor!)).cursor).toMatchObject({ next: 700, kept: ["S600"] });
+  });
+});
+it("intraday history is filled in steps, so one failure cannot lose it all", async () => {
+  const spans: number[] = [],
+    fetch: Fetcher = async (url) => {
+      const q = new URL(String(url)).searchParams;
+      spans.push(Math.round((+new Date(q.get("end")!) - +new Date(q.get("start")!)) / 86_400_000));
+      return ok(JSON.stringify({ bars: {}, next_page_token: null }));
+    },
+    symbols = Array.from({ length: 60 }, (_, i) => `S${i}`),
+    now = new Date("2026-12-23T18:00:00Z"),
+    run = (cursor: Record<string, unknown>) => adapter("alpaca_intraday").run(ctx(fetch, { symbols, now, cursor, deadline: Date.now() + 30_000 }));
+  const a = await run({});
+  expect(a.againS).toBe(5);
+  expect((a.cursor!.filled as string[]).length).toBe(40);
+  const b = await run(a.cursor!);
+  expect(b.againS).toBeUndefined();
+  expect((b.cursor!.filled as string[]).length).toBe(60);
+  spans.length = 0;
+  await run(b.cursor!);
+  expect(new Set(spans)).toEqual(new Set([3]));
+});

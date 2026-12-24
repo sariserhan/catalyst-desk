@@ -1,0 +1,235 @@
+import { companyKey, norm } from "@/domain/identity";
+import { etDate, minutes, sessionsBetween, addDays } from "@/domain/time";
+import type { Batch, BarRow } from "@/providers/types";
+import type { Db } from "@/server/db";
+import { ingestDocuments } from "./ingest";
+
+export const SECTOR_ETF: Record<string, string> = {
+  Technology: "XLK",
+  Semiconductors: "SMH",
+  Healthcare: "XLV",
+  Energy: "XLE",
+  Financials: "XLF",
+  Industrials: "XLI",
+  Defense: "ITA",
+  Consumer: "XLY",
+  Utilities: "XLU",
+  Materials: "XLB",
+  "Real estate": "XLRE",
+  Communications: "XLC",
+};
+export function sectorFromSic(sic: string): string | null {
+  const n = Number(sic),
+    r = (a: number, b: number) => n >= a && n <= b;
+  if (n === 3674) return "Semiconductors";
+  if (r(2833, 2836) || r(3841, 3851) || r(8000, 8099) || n === 8731) return "Healthcare";
+  if (r(3720, 3769) || n === 3812) return "Defense";
+  if (r(3570, 3579) || r(7370, 7379) || r(3660, 3679)) return "Technology";
+  if (r(1300, 1389) || r(2900, 2999)) return "Energy";
+  if (r(6500, 6599) || n === 6798) return "Real estate";
+  if (r(6000, 6799)) return "Financials";
+  if (r(4900, 4991)) return "Utilities";
+  if (r(4800, 4899) || r(7810, 7849)) return "Communications";
+  if (r(1000, 1499) || r(2600, 2829) || r(3300, 3399)) return "Materials";
+  if (r(5200, 5999) || r(2300, 2399) || r(3711, 3716) || r(7000, 7041)) return "Consumer";
+  return r(1500, 4799) ? "Industrials" : null;
+}
+const chunk = <T>(xs: T[], n = 2000) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
+
+/** The rule-based calendar fills any day the exchange feed has not supplied. */
+export async function ensureSessions(sql: Db, now: Date) {
+  const rows = sessionsBetween(addDays(etDate(now), -260), addDays(etDate(now), 60));
+  await sql`insert into desk.sessions ${sql(rows.map((s) => ({ session_date: s.date, open_at: s.openAt, close_at: s.closeAt, early_close: s.earlyClose, source: "rules" })))} on conflict do nothing`;
+}
+export async function instrumentIds(sql: Db): Promise<Map<string, string>> {
+  return new Map((await sql<{ symbol: string; id: string }[]>`select symbol, id from desk.instruments where valid_to is null`).map((r) => [r.symbol, r.id]));
+}
+export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]> {
+  if (b.directory?.length) await applyDirectory(sql, b.directory, now);
+  if (b.ciks?.length)
+    await sql.begin(async (tx) => {
+      for (const rows of chunk(b.ciks!))
+        await tx`with m as (select distinct on (x.cik) x.cik, i.issuer_id from jsonb_to_recordset(${tx.json(rows as never)}) as x(cik text, symbol text)
+      join desk.instruments i on i.symbol = x.symbol and i.valid_to is null order by x.cik, length(x.symbol), x.symbol)
+      update desk.issuers s set cik = m.cik from m where s.id = m.issuer_id and s.cik is null and not exists (select 1 from desk.issuers o where o.cik = m.cik)`;
+      // Share classes of one filer belong to one issuer.
+      for (const rows of chunk(b.ciks!))
+        await tx`update desk.instruments i set issuer_id = s.id from jsonb_to_recordset(${tx.json(rows as never)}) as x(cik text, symbol text)
+      join desk.issuers s on s.cik = x.cik where i.symbol = x.symbol and i.valid_to is null and i.issuer_id <> s.id`;
+      // A class that moved takes its ticker, and anything already written about it, to the issuer it now belongs to.
+      const moved = await tx<
+        { was: string; now_at: string }[]
+      >`select distinct on (a.issuer_id) a.issuer_id was, i.issuer_id now_at from desk.aliases a join desk.instruments i on i.symbol = a.value and i.valid_to is null and i.issuer_id <> a.issuer_id
+        where a.kind = 'symbol' and a.valid_to is null and not exists (select 1 from desk.instruments o where o.issuer_id = a.issuer_id and o.valid_to is null)`;
+      for (const m of moved) {
+        await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select ${m.now_at}, kind, value, norm, source, ${now} from desk.aliases where issuer_id = ${m.was} and valid_to is null on conflict do nothing`;
+        await tx`update desk.aliases set valid_to = ${now} where issuer_id = ${m.was} and valid_to is null`;
+        await tx`insert into desk.document_issuers (document_id, issuer_id, method, status) select document_id, ${m.now_at}, method, status from desk.document_issuers where issuer_id = ${m.was} on conflict do nothing`;
+        await tx`update desk.events e set issuer_id = ${m.now_at} where issuer_id = ${m.was} and not exists (select 1 from desk.events o where o.issuer_id = ${m.now_at} and o.family = e.family and o.subject_key = e.subject_key)`;
+      }
+    });
+  for (const p of b.profiles ?? [])
+    await sql`update desk.issuers set industry = ${p.sic ? `SIC ${p.sic}` : "Not assigned"}, sector = coalesce(${sectorFromSic(p.sic)}, sector), kind = case when ${p.sic} = '6770' then 'spac' else kind end where cik = ${p.cik}`;
+  if (b.caps?.length)
+    await sql`update desk.issuers s set market_cap = x.value, market_cap_as_of = x."asOf" from jsonb_to_recordset(${sql.json(b.caps as never)}) as x(symbol text, value numeric, "asOf" date), desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
+  if (b.sessions?.length)
+    await sql`insert into desk.sessions ${sql(b.sessions.map((s) => ({ session_date: s.date, open_at: s.openAt, close_at: s.closeAt, early_close: minutes(s.openAt, s.closeAt) < 390, source: "exchange" })))}
+    on conflict (session_date) do update set open_at = excluded.open_at, close_at = excluded.close_at, early_close = excluded.early_close, source = excluded.source`;
+  const ids =
+    b.bars?.length || b.actions?.length || b.quotes?.length || b.halts?.length || b.attention?.length ? await instrumentIds(sql) : new Map<string, string>();
+  if (b.bars?.length) await applyBars(sql, b.bars, ids, now);
+  // A split with a usable ratio is applied when prices are read. Anything else stays unresolved and blocks the stock.
+  const actions = (b.actions ?? []).flatMap((a) =>
+    ids.has(a.symbol)
+      ? [
+          {
+            instrument_id: ids.get(a.symbol)!,
+            kind: a.kind,
+            ex_date: a.exDate,
+            ratio: a.ratio,
+            cash: a.cash,
+            resolved: a.kind === "dividend" || (a.ratio !== null && a.ratio > 0),
+            available_at: now,
+          },
+        ]
+      : [],
+  );
+  for (const rows of chunk(actions)) await sql`insert into desk.corporate_actions ${sql(rows)} on conflict do nothing`;
+  // The exchange's clock can run slightly ahead of this one. Anything further ahead is not believable.
+  const quotes = (b.quotes ?? []).flatMap((q) =>
+    ids.has(q.symbol) && +q.at <= +now + 5_000
+      ? [{ instrument_id: ids.get(q.symbol)!, feed: q.feed, bid: q.bid, ask: q.ask, last: q.last, at: q.at > now ? now : q.at, received_at: now }]
+      : [],
+  );
+  for (const rows of chunk(quotes)) await sql`insert into desk.quotes ${sql(rows)} on conflict do nothing`;
+  if (b.halts?.length)
+    await sql`insert into desk.halts ${sql(b.halts.map((h) => ({ symbol: h.symbol, instrument_id: ids.get(h.symbol) ?? null, code: h.code, halted_at: h.haltedAt, resume_at: h.resumeAt, observed_at: now })))}
+    on conflict (symbol, halted_at) do update set resume_at = excluded.resume_at, code = excluded.code`;
+  if (b.attention?.length)
+    for (const a of b.attention)
+      if (ids.has(a.symbol))
+        await sql`insert into desk.attention (source_id, issuer_id, at, mentions, rank, upvotes, prior_mentions, prior_rank, detail)
+    select ${a.source}, issuer_id, ${now}, ${a.mentions}, ${a.rank}, ${a.upvotes}, ${a.priorMentions}, ${a.priorRank}, ${sql.json(a.detail as never)} from desk.instruments where id = ${ids.get(a.symbol)!} on conflict do nothing`;
+  for (const rows of chunk(b.facts ?? []))
+    await sql`insert into desk.financial_facts (issuer_id, concept, period_start, period_end, value, unit, form, accession, filed_on, available_at)
+    select s.id, x.concept, x.start, x."end", x.value, x.unit, x.form, x.accession, x.filed, ${now} from jsonb_to_recordset(${sql.json(rows as never)}) as x(cik text, concept text, start date, "end" date, value numeric, unit text, form text, accession text, filed date)
+    join desk.issuers s on s.cik = x.cik on conflict do nothing`;
+  if (b.facts?.length)
+    await sql`insert into desk.financial_facts (issuer_id, concept, period_start, period_end, value, unit, form, accession, filed_on, available_at)
+    select issuer_id, 'revenue_ttm', period_start, period_end, value, unit, form, accession, filed_on, ${now} from desk.financial_facts where concept = 'revenue' and unit = 'USD' and form = '10-K' and period_end - period_start between 350 and 380 on conflict do nothing`;
+  const events: number[] = [];
+  for (const [source, docs] of Object.entries(b.documents ?? {})) {
+    const byCik = docs.some((d) => d.issuerIds?.some((i) => i.startsWith("cik:")))
+      ? new Map((await sql<{ cik: string; id: string }[]>`select cik, id from desk.issuers where cik is not null`).map((r) => [`cik:${r.cik}`, r.id]))
+      : null;
+    const ready = byCik ? docs.map((d) => ({ ...d, issuerIds: d.issuerIds?.flatMap((i) => byCik.get(i) ?? (i.startsWith("cik:") ? [] : [i])) })) : docs;
+    events.push(...(await ingestDocuments(sql, source, ready, now)).events);
+  }
+  return [...new Set(events)];
+}
+async function applyDirectory(sql: Db, rows: NonNullable<Batch["directory"]>, now: Date) {
+  const day = etDate(now).replaceAll("-", ""),
+    clean = (n: string) =>
+      n
+        .replace(/\s+-\s+.*$/, "")
+        .replace(/\b(Class [A-C] )?(Common Stock|Common Shares?|Ordinary Shares?).*$/i, "")
+        .trim() || n;
+  const data = rows.map((r) => ({
+    ...r,
+    issuerName: clean(r.name),
+    key: companyKey(clean(r.name)),
+    id: `ins:${r.symbol}:${day}`,
+    issuer: `iss:${r.symbol}:${day}`,
+    symKey: norm(r.symbol),
+    sectorOf: Object.entries(SECTOR_ETF).find(([, e]) => e === r.symbol)?.[0] ?? null,
+  }));
+  await sql.begin(async (tx) => {
+    for (const part of chunk(data)) {
+      const j = tx`jsonb_to_recordset(${tx.json(part as never)}) as x(symbol text, exchange text, "securityType" text, bankrupt boolean, "issuerName" text, key text, id text, issuer text, "symKey" text, "sectorOf" text)`;
+      await tx`insert into desk.issuers (id, name, kind, status, first_seen_at) select x.issuer, x."issuerName", case when x."securityType" = 'fund' then 'fund' else 'operating' end, case when x.bankrupt then 'bankrupt' else 'active' end, ${now} from ${j}
+        where not exists (select 1 from desk.instruments i where i.symbol = x.symbol and i.valid_to is null) on conflict do nothing`;
+      await tx`insert into desk.instruments (id, issuer_id, symbol, exchange, security_type, tradable, is_benchmark, benchmark_sector, valid_from) select x.id, x.issuer, x.symbol, x.exchange, x."securityType", true, x.symbol = 'SPY' or x."sectorOf" is not null, x."sectorOf", ${now} from ${j}
+        where not exists (select 1 from desk.instruments i where i.symbol = x.symbol and i.valid_to is null) on conflict do nothing`;
+      await tx`update desk.instruments i set security_type = coalesce((select e.security_type from desk.type_exceptions e where e.instrument_id = i.id), x."securityType"), exchange = x.exchange from ${j} where i.symbol = x.symbol and i.valid_to is null`;
+      await tx`update desk.issuers s set status = case when x.bankrupt then 'bankrupt' else 'active' end from ${j}, desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
+      await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select i.issuer_id, 'symbol', x.symbol, x."symKey", 'directory', ${now} from ${j}, desk.instruments i where i.symbol = x.symbol and i.valid_to is null on conflict do nothing`;
+      await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select i.issuer_id, 'name', x."issuerName", x.key, 'directory', ${now} from ${j}, desk.instruments i where i.symbol = x.symbol and i.valid_to is null and x."securityType" = 'common' and length(x.key) >= 3 on conflict do nothing`;
+    }
+    // Only a full directory may retire symbols. Retired ones stay for past experiments.
+    if (rows.length > 3000) {
+      await tx`update desk.instruments set active = false, valid_to = ${now} where valid_to is null and not (symbol = any(${rows.map((r) => r.symbol)}))`;
+      await tx`update desk.aliases a set valid_to = ${now} where kind = 'symbol' and valid_to is null and not (value = any(${rows.map((r) => r.symbol)}))`;
+    }
+  });
+}
+async function applyBars(sql: Db, bars: BarRow[], ids: Map<string, string>, now: Date) {
+  const good = bars.filter((b) => ids.has(b.symbol) && b.low > 0 && b.high >= Math.max(b.open, b.close) && b.low <= Math.min(b.open, b.close));
+  const daily = good
+    .filter((b) => b.timeframe === "day")
+    .map((b) => ({
+      instrument_id: ids.get(b.symbol)!,
+      session_date: etDate(b.start),
+      feed: b.feed,
+      adjustment: b.adjustment,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume,
+      available_at: now,
+    }));
+  // The first stored value stands: a later restatement must not change what an earlier decision saw.
+  for (const rows of chunk(daily)) await sql`insert into desk.daily_bars ${sql(rows)} on conflict do nothing`;
+  const fifteen = good.filter((b) => b.timeframe === "15min");
+  if (!fifteen.length) return;
+  const sessions = new Map(
+    (await sql<{ d: string; open_at: Date; close_at: Date }[]>`select session_date::text d, open_at, close_at from desk.sessions`).map((s) => [s.d, s]),
+  );
+  const groups = Map.groupBy(fifteen, (b) => `${b.symbol}|${b.feed}|${etDate(b.start)}`),
+    out: Record<string, unknown>[] = [],
+    days = [...new Set([...groups.keys()].map((k) => k.split("|")[2]!))];
+  const stored = new Map(
+    (
+      await sql<
+        { k: string; cum: string }[]
+      >`select instrument_id || '|' || feed || '|' || session_date || '|' || elapsed_min k, cum_volume cum from desk.intraday_bars where bar_minutes = 15 and session_date = any(${days}::date[]) and instrument_id = any(${[...new Set(fifteen.map((b) => ids.get(b.symbol)!))]})`
+    ).map((r) => [r.k, Number(r.cum)]),
+  );
+  for (const [k, xs] of groups) {
+    const [symbol, feed, day] = k.split("|") as [string, string, string],
+      s = sessions.get(day);
+    if (!s) continue;
+    const id = ids.get(symbol)!;
+    let cum = 0,
+      expected = 15;
+    for (const b of xs.sort((a, z) => +a.start - +z.start)) {
+      const end = new Date(+b.start + 900_000);
+      if (b.start < s.open_at || end > s.close_at || end > now) continue;
+      const elapsed = minutes(s.open_at, end);
+      if (elapsed !== expected) {
+        // Continue from what is stored. A missing interval makes the running total unknowable, so stop there.
+        const before = stored.get(`${id}|${feed}|${day}|${elapsed - 15}`);
+        if (before === undefined) break;
+        cum = before;
+      }
+      cum += b.volume;
+      expected = elapsed + 15;
+      out.push({
+        instrument_id: id,
+        session_date: day,
+        elapsed_min: elapsed,
+        bar_minutes: 15,
+        feed,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+        cum_volume: cum,
+        end_at: end,
+        available_at: now,
+      });
+    }
+  }
+  for (const rows of chunk(out)) await sql`insert into desk.intraday_bars ${sql(rows as never)} on conflict do nothing`;
+}

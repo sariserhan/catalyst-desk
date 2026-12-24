@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:ndaq="http://www.nasdaqtrader.com/">
+  <channel>
+    <title>NASDAQTrader.com</title>
+    <link>http://www.nasdaqtrader.com</link>
+    <description>NASDAQ Trade Halts</description>
+    <copyright>Copyright 2026. All rights reserved.</copyright>
+    <pubDate>Thu, 24 Dec 2026 18:30:57 GMT</pubDate>
+    <ttl>1</ttl>
+    <ndaq:numItems>66</ndaq:numItems>
+    <item>
+      <title>BIII=</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:41:15.680</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BIII=</ndaq:IssueSymbol>
+      <ndaq:IssueName />
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:46:15</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:46:15</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:41:15.680</td><td valign="top">BIII=</td><td valign="top"></td><td valign="top">NYSE</td><td valign="top">M</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:46:15                      </td><td valign="top">12:46:15                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>BIII=</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:36:00.670</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BIII=</ndaq:IssueSymbol>
+      <ndaq:IssueName />
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:41:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:41:00</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:36:00.670</td><td valign="top">BIII=</td><td valign="top"></td><td valign="top">NYSE</td><td valign="top">M</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:41:00                      </td><td valign="top">12:41:00                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>BIII=</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:30:45.660</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BIII=</ndaq:IssueSymbol>
+      <ndaq:IssueName />
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:35:45</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:35:45</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:30:45.660</td><td valign="top">BIII=</td><td valign="top"></td><td valign="top">NYSE</td><td valign="top">M</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:35:45                      </td><td valign="top">12:35:45                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>BIII=</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:25:30.653</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BIII=</ndaq:IssueSymbol>
+      <ndaq:IssueName />
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:30:30</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:30:30</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:25:30.653</td><td valign="top">BIII=</td><td valign="top"></td><td valign="top">NYSE</td><td valign="top">M</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:30:30                      </td><td valign="top">12:30:30                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>BIII=</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:20:15.643</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BIII=</ndaq:IssueSymbol>
+      <ndaq:IssueName />
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:25:15</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:25:15</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:20:15.643</td><td valign="top">BIII=</td><td valign="top"></td><td valign="top">NYSE</td><td valign="top">M</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:25:15                      </td><td valign="top">12:25:15                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>BIII=</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:15:00.633</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BIII=</ndaq:IssueSymbol>
+      <ndaq:IssueName />
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:20:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:20:00</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:15:00.633</td><td valign="top">BIII=</td><td valign="top"></td><td valign="top">NYSE</td><td valign="top">M</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:20:00                      </td><td valign="top">12:20:00                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>WNW</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:02:44.553</ndaq:HaltTime>
+      <ndaq:IssueSymbol>WNW</ndaq:IssueSymbol>
+      <ndaq:IssueName>Meiwu Tech Co Ltd Ord</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:02:44</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:07:44</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:02:44.553</td><td valign="top">WNW</td><td valign="top">Meiwu Tech Co Ltd Ord</td><td valign="top">NASDAQ</td><td valign="top">LUDP</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:02:44                      </td><td valign="top">12:07:44                      </td></tr></table>]]></description>
+    </item>
+    <item>
+      <title>OAKH</title>
+      <pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/24/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:00:50.456</ndaq:HaltTime>
+      <ndaq:IssueSymbol>OAKH</ndaq:IssueSymbol>
+      <ndaq:IssueName>Oak Hill Bio Cmn</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>12/24/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:00:50</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:05:50</ndaq:ResumptionTradeTime>
+      <description><![CDATA[<table width="100%" cellpadding="5"><tr><th align="left">Halt Date</th><th align="left">Halt Time</th><th align="left">Issue Symbol</th><th align="left">Issue Name</th><th align="left">Market</th><th align="left">Reason Code</th><th align="left">Pause Threshold Price</th><th align="left">Resumption Date</th><th align="left">Resumption Quote Time</th><th align="left">Resumption Trade Time</th></tr><tr><td valign="top">12/24/2026                    </td><td valign="top">12:00:50.456</td><td valign="top">OAKH</td><td valign="top">Oak Hill Bio Cmn</td><td valign="top">NASDAQ</td><td valign="top">LUDP</td><td valign="top"></td><td valign="top">12/24/2026                    </td><td valign="top">12:00:50                      </td><td valign="top">12:05:50                      </td></tr></table>]]></description>
+    </item>
+    </channel></rss>

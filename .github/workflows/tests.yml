@@ -1,0 +1,45 @@
+name: Tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+# No keys are stored here and none are needed: providers are replaced by fixtures.
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format, lint, types, unit
+            run: pnpm format:check && pnpm lint && pnpm typecheck && pnpm exec vitest run --project unit
+          - name: Integration
+            database: true
+            run: pnpm exec vitest run --project integration
+          - name: Build and browser
+            database: true
+            browser: true
+            run: pnpm build && pnpm test:e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Starts the bundled PostgreSQL with passwords generated for this run only.
+      - if: matrix.database
+        run: pnpm db:up
+      - if: matrix.browser
+        run: pnpm exec playwright install --with-deps chromium
+      - run: ${{ matrix.run }}

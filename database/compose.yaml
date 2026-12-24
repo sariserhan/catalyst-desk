@@ -1,0 +1,18 @@
+name: catalystdesk
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: catalyst_admin
+      POSTGRES_PASSWORD: ${CATALYST_ADMIN_PASSWORD:?run pnpm demo to generate it}
+      POSTGRES_DB: postgres
+    ports: ["127.0.0.1:${CATALYST_DB_PORT:-55470}:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U catalyst_admin -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:

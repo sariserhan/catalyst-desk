@@ -1,0 +1,143 @@
+import { createHash } from "node:crypto";
+export const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+export const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+const SUFFIX = /\b(incorporated|inc|corporation|corp|company|co|limited|ltd|plc|holdings?|group|class [a-c]|common stock)\b/g;
+export const companyKey = (s: string) => {
+  const key = norm(norm(s).replace(SUFFIX, " "));
+  // "Southern Company (The)" is filed name first.
+  return key.replace(/ the$/, "") || key;
+};
+/** Company names that are also everyday words. On their own they say nothing about who is meant. */
+const ORDINARY = new Set(
+  "accelerant acuity adobe aether affirm alamo alight align allot alphabet alps amplitude apple avalon aware ball bandwidth banner bark beeline bill blackberry block bonk booking box braze bullish bumble cactus cadre calumet capstone carnival caterpillar cheer chevron chewy citizens city click coffee coherent compass corning costar crane crawford crocs dana dave decent deluxe diagnostics diodes dole donaldson dover dow dreamland eastern employers enact energizer enhanced equitable escalade eve everest exponent fermi figs flex fluent fluor fold forward fossil founder fox freedom frontdoor frontier frontline gaia gap gauzy genius goldmining grab graham grail grande grandstand griffon happen harmonic harrow hawkins hayward highway hippo hub huntsman hyperfine ibex ichor icon immersion innovate intelligent inter interface intrusion kestrel kirby largo lase lazard lear lemonade lindsay lineage lionheart lucid mara marsh match maximus meridian merlin mosaic nerdy neutron news nextdoor noodles nova opera oracle ouster outdoor owlet parsons pattern pearson penumbra people perimeter playboy plexus polaris pool popular porch post powerbank prog progressive quantum radian rectitude reformation reliance revolve rogers root rum scholastic seaboard seer silvia sinclair snail snap snowflake solana southern southland spire stereotaxis stewards strategy stratum stride strive tapestry target team tidewater toast toro torrid tron troops universal upstart vantage vertex viking vince waters whirlpool wise woodward workday workhorse xylem yeti"
+    .split(" ")
+    .concat([
+      "healthcare services",
+      "waste management",
+      "pop culture",
+      "my size",
+      "quantum computing",
+      "data storage",
+      "life time",
+      "public policy",
+      "public storage",
+      "information services",
+      "health in tech",
+      "high tide",
+      "social commerce partners",
+      "smart sand",
+      "star equity",
+      "the joint",
+      "the honest",
+      "good times restaurants",
+      "game your game",
+      "first bank",
+      "national bank",
+      "first community",
+      "main street capital",
+      "digital currency x technology",
+      "core ai",
+      "the one hospitality",
+      "natural gas services",
+      "international paper",
+      "best buy",
+    ]),
+);
+/** Links are addresses, not mentions: a shopping link does not make a post about the shop. */
+export const withoutLinks = (s: string) =>
+  s
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/\bwww\.\S+/gi, " ")
+    .replace(/(?<![\w@])[\w-]+(?:\.[\w-]+)+\/\S*/g, " ");
+/** A former name says what a company used to be called. The company that has a similar name today is someone else. */
+const FORMER = /\b(?:formerly|previously)(?: known as| called| named)?(?: [A-Z][\w&.'’-]*){1,5}/g;
+export function canonicalUrl(raw: string): string {
+  const u = new URL(raw);
+  u.hash = "";
+  u.protocol = "https:";
+  u.hostname = u.hostname.replace(/^(www|m|amp)\./, "");
+  for (const k of [...u.searchParams.keys()]) if (/^(utm_|fbclid|gclid|ref$|ref_|cmp$|ncid)/i.test(k)) u.searchParams.delete(k);
+  u.searchParams.sort();
+  return u.href.replace(/\/$/, "");
+}
+const shingles = (s: string) => {
+  const w = norm(s).split(" ");
+  return new Set(w.length < 3 ? [w.join(" ")] : w.slice(2).map((_, i) => w.slice(i, i + 3).join(" ")));
+};
+export function similarity(a: string, b: string): number {
+  const x = shingles(a),
+    y = shingles(b);
+  let n = 0;
+  for (const s of x) if (y.has(s)) n++;
+  return n / (x.size + y.size - n || 1);
+}
+export interface AliasRow {
+  issuerId: string;
+  kind: string;
+  norm: string;
+}
+export interface Match {
+  issuerId: string;
+  method: string;
+  status: "linked" | "quarantined";
+}
+/** The headline names the subject. A company named only in the text counts when it is tagged, or when the headline is itself an award, deal or similar. */
+export function subjectsOf(title: string, body: string, aliases: AliasRow[], eventHeadline: boolean, about: string[] = []): Match[] {
+  const all = matchIssuers(`${title}. ${body}`, aliases, about),
+    named = new Set(matchIssuers(title, aliases, about).map((m) => m.issuerId));
+  return all.filter((m) => named.has(m.issuerId) || ["cashtag", "exchange symbol"].includes(m.method) || (!named.size && eventHeadline));
+}
+const set = (it: Iterable<RegExpMatchArray>) => new Set([...it].map((m) => norm(m[1]!)));
+/**
+ * Bare ticker words never match. A long or multi-word name stands on its own. A short name, or one that is an everyday word,
+ * needs its own ticker beside it, a company suffix, or a provider that filed the story under that ticker (`about`). Otherwise it waits for review.
+ */
+export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] = []): Match[] {
+  const text = withoutLinks(raw).replace(FORMER, " "),
+    tags = set(text.matchAll(/(?<![\w$])\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)(?![\w$])/g)),
+    listed = set(text.matchAll(/\((?:NASDAQ|NYSE|Nasdaq)(?:GS|GM|CM)?\s*:\s*([A-Z.]{1,6})\)/g)),
+    beside = set(text.matchAll(/\(([A-Z]{1,5}(?:\.[A-Z])?)\)/g)),
+    filed = new Set(about.map(norm)),
+    hay = ` ${norm(text)} `,
+    found = new Map<string, Match>(),
+    owners = new Map<string, Set<string>>(),
+    known = new Set<string>();
+  for (const a of aliases)
+    if (a.kind !== "symbol") owners.set(a.norm, (owners.get(a.norm) ?? new Set()).add(a.issuerId));
+    else if (beside.has(a.norm) || filed.has(a.norm)) known.add(a.issuerId);
+  for (const a of aliases) {
+    let m: Match | null = null;
+    if (a.kind === "symbol") {
+      if (tags.has(a.norm) || listed.has(a.norm)) m = { issuerId: a.issuerId, method: listed.has(a.norm) ? "exchange symbol" : "cashtag", status: "linked" };
+    } else if (a.norm.length >= 3 && hay.includes(` ${a.norm} `)) {
+      const everyday = ORDINARY.has(a.norm),
+        alone = !everyday && (a.norm.includes(" ") || a.norm.length >= 9),
+        suffixed = [" inc ", " corp ", " corporation ", " plc ", ...(everyday ? [] : [" stock ", " shares "])].some((x) => hay.includes(` ${a.norm}${x}`));
+      m = known.has(a.issuerId)
+        ? { issuerId: a.issuerId, method: "name and ticker", status: "linked" }
+        : { issuerId: a.issuerId, method: a.kind, status: owners.get(a.norm)!.size === 1 && (alone || suffixed) ? "linked" : "quarantined" };
+    }
+    if (m && (!found.has(a.issuerId) || (found.get(a.issuerId)!.status === "quarantined" && m.status === "linked"))) found.set(a.issuerId, m);
+  }
+  return [...found.values()];
+}
+/** Tickers that are far more often a coin, or the Australian dollar, than a company in public posts. */
+const COINS = new Set(
+  "a ada apt arb atom avax bch bnb bonk btc doge dot etc eth fil hbar icp inj link ltc near op pepe sei sol sui tao ton trx uni xlm xrp zec".split(" "),
+);
+const MARKET =
+  /\b(stocks?|shares (?:of|are|rose|fell|up|down|jump\w*|drop\w*|surg\w*|slid\w*|climb\w*)|shareholders?|investors?|earnings|quarterly|revenues?|guidance|nasdaq|nyse|dividend|buyback|merger|acquires?|acquisition|takeover|IPO|FDA|analysts?|price target|downgrade[sd]?|upgraded? to|layoffs|contract (?:worth|with|award\w*)|\$\d[\d.,]*\s?(?:million|billion|[mb]n?))\b/i;
+const SHOPPING = /(#ad\b|\b(?:coupon|promo code|back in stock|restock|% off|affiliate|free shipping|add to cart)\b)/i;
+/** Public posts mention brands all day. A name counts only beside market language, unless the owner chose the account. */
+export function socialMatches(raw: string, aliases: AliasRow[], chosen = false): Match[] {
+  const linked = matchIssuers(raw, aliases).filter((m) => m.status === "linked"),
+    text = withoutLinks(raw),
+    coin = new Set(aliases.filter((a) => a.kind === "symbol" && COINS.has(a.norm)).map((a) => a.issuerId)),
+    named = chosen || (MARKET.test(text) && !SHOPPING.test(raw));
+  return linked.filter((m) => (m.method === "cashtag" ? !coin.has(m.issuerId) : m.method === "exchange symbol" || named));
+}

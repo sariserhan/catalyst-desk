@@ -1,0 +1,29 @@
+# Runs the research desk (web and worker) as a user service on Linux.
+# Install:  pnpm service:install     Remove:  systemctl --user disable --now catalyst-desk
+# Logs:     journalctl --user -u catalyst-desk -f
+[Unit]
+Description=Catalyst Desk (web and worker)
+# Docker is a system service that a user service cannot order itself after, so keep retrying until it is up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ssari/projects/catalystdesk
+Environment=APP_MODE=research
+Environment=NODE_ENV=production
+# Never install packages during an unattended start.
+Environment=pnpm_config_verify_deps_before_run=false
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStartPre=/usr/bin/test -x /usr/bin/node
+ExecStart=/usr/bin/pnpm research
+Restart=always
+RestartSec=15
+# The worker finishes its current pass on SIGTERM.
+KillSignal=SIGTERM
+TimeoutStopSec=75
+SuccessExitStatus=143
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

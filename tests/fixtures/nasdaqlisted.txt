@@ -1,0 +1,43 @@
+Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares
+AAAP|Pacer Barings CLO Market Flex ETF|G|N|N|100|Y|N
+AEYE|AudioEye, Inc. - Common Stock|S|N|N|100|N|N
+AMAL|Amalgamated Financial Corp. - Common Stock|G|N|N|100|N|N
+ARKR|Ark Restaurants Corp. - Common Stock|G|N|N|100|N|N
+AXTI|AXT Inc - Common Stock|Q|N|N|100|N|N
+BILI|Bilibili Inc. - American Depositary Shares|Q|N|N|100|N|N
+BSET|Bassett Furniture Industries, Incorporated - Common Stock|Q|N|N|100|N|N
+CBNK|Capital Bancorp, Inc. - Common Stock|Q|N|N|100|N|N
+CLAR|Clarus Corporation - Common Stock|Q|N|N|100|N|N
+CRDF|Cardiff Oncology, Inc. - Common Stock|S|N|D|100|N|N
+DCTH|Delcath Systems, Inc. - Common Stock|S|N|N|100|N|N
+EBAY|eBay Inc. - Common Stock|Q|N|N|100|N|N
+ESMV|iShares ESG Optimized MSCI USA Min Vol Factor ETF|G|N|N|100|Y|N
+FDRS|Founder-Led ETF|G|N|N|100|Y|N
+FSBW|FS Bancorp, Inc. - Common Stock|S|N|N|100|N|N
+GITS|Global Interactive Technologies, Inc. Common Stock - Common Stock|S|N|N|100|N|N
+HBANZ|Huntington Bancshares Incorporated - Depositary Shares, Each Representing a 1/1000th Interest in a Share of 5.50% Series L Non-Cumulative Perpetual Preferred Stock|Q|N|N|100|N|N
+HURC|Hurco Companies, Inc. - Common Stock|Q|N|N|100|N|N
+IMNM|Immunome, Inc. - Common Stock|S|N|N|100|N|N
+IUS|Invesco RAFI Strategic US ETF|G|N|N|100|Y|N
+KOID|KraneShares Global Humanoid Robotics and Physical AI Index ETF|G|N|N|100|Y|N
+LMNR|Limoneira Co - Common Stock|Q|N|N|100|N|N
+MCGAW|Yorkville Acquisition Corp. - Warrant|G|N|N|100|N|N
+MQ|Marqeta, Inc. - Class A Common Stock|Q|N|N|100|N|N
+NATO|Themes Transatlantic Defense ETF|G|N|N|100|Y|N
+NTAP|NetApp, Inc. - Common Stock|Q|N|N|100|N|N
+OLOX|Olenox Industries Inc. - Common Stock|S|N|D|100|N|N
+PBQQ|PGIM Laddered Nasdaq-100 Buffer 12 ETF|G|N|N|100|Y|N
+PNQI|Invesco Nasdaq Internet ETF|G|N|N|100|Y|N
+QALT|SEI DBi Multi-Strategy Alternative ETF|G|N|N|100|Y|N
+RDHL|Redhill Biopharma Ltd. - American Depositary Shares|S|N|D|100|N|N
+RTHY|F/m Long-Term Treasury Inflation-Protected Security (TIPS) ETF|G|N|N|100|Y|N
+SFIX|Stitch Fix, Inc. - Class A Common Stock|Q|N|N|100|N|N
+SNGX|Soligenix, Inc. - Common Stock|S|N|D|100|N|N
+SUSC|iShares ESG Aware USD Corporate Bond ETF|G|N|N|100|Y|N
+TKNO|Alpha Teknova, Inc. - Common Stock|G|N|N|100|N|N
+TSYY|GraniteShares YieldBOOST TSLA ETF|G|N|N|100|Y|N
+USOY|Defiance Oil Enhanced Options Income ETF|G|N|N|100|Y|N
+VOTE|TCW Transform 500 ETF|G|N|N|100|Y|N
+WSFS|WSFS Financial Corporation - Common Stock|Q|N|N|100|N|N
+ZCZZT|Tick Pilot Test Stock Class C |G|Y|N|100|N|N
+File Creation Time: 1224202612:11|||||||
