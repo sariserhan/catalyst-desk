@@ -224,6 +224,8 @@ export const reports = (sql: Db, now: Date, days: number, perDay: number, least 
 export interface Out extends Judged {
   cap: number | null;
   move: number | null;
+  /** False for a small company whose prices this app does not store. */
+  priced: boolean;
   story: Story | null;
   known: boolean;
 }
@@ -260,6 +262,7 @@ export async function results(sql: Db, now: Date): Promise<Out[]> {
       cap: cap.get(r.symbol) ?? null,
       story: company.get(r.symbol)?.story ?? null,
       move: reaction(r, closes.get(r.symbol) ?? []),
+      priced: closes.has(r.symbol),
     }))
     .sort((a, b) => b.date.localeCompare(a.date) || (b.cap ?? 0) - (a.cap ?? 0));
 }

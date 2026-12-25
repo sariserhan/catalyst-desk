@@ -88,7 +88,10 @@ export default async function Earnings({ searchParams }: { searchParams: Promise
             "Why a Beat can still fall",
             "The price moves on what people hoped for, which is often more than the official guess, and on what the company says about the months ahead.",
           ],
-          ["The price move", "From the last price before the report to the first closing price after it."],
+          [
+            "The price move",
+            "From the last price before the report to the first closing price after it. “Price not stored” means the company is too small or trades too little for this app to follow its price.",
+          ],
           [
             "Why the date matters",
             "Holding a stock through its results is a coin toss with large stakes. This app will not call a stock a candidate just before its results.",
@@ -155,7 +158,7 @@ export default async function Earnings({ searchParams }: { searchParams: Promise
                     </div>
                     <p className="text-sm whitespace-nowrap">
                       {r.move === null ? (
-                        <span className="text-soft">{r.when ? "Price answer not in yet" : "Time of day unknown"}</span>
+                        <span className="text-soft">{!r.priced ? "Price not stored" : r.when ? "Price answer not in yet" : "Time of day unknown"}</span>
                       ) : (
                         <>
                           <span className="text-soft">Price </span>

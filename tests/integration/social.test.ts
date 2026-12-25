@@ -237,7 +237,7 @@ it("keeps the new lists for the pages, and reads the slow ones once a week", asy
   expect(table.priced).toBe(1);
   expect((await etfs(sql, now))!.rows).toMatchObject([{ symbol: "FUND", fee: 0.0003, price: 10 }]);
   expect(await shown(sql)).toEqual(["TKA"]);
-  expect(await results(sql, now)).toMatchObject([{ symbol: "TKA", verdict: "Beat", by: expect.closeTo(0.1), move: null, known: true }]);
+  expect(await results(sql, now)).toMatchObject([{ symbol: "TKA", verdict: "Beat", by: expect.closeTo(0.1), move: null, priced: false, known: true }]);
   await run(etInstant("2026-12-23", 11, 30), ["sentisense"]);
   expect([count("fed-sentiment"), count("/flows"), count("/options/")]).toEqual([0, 0, 1]);
 });
