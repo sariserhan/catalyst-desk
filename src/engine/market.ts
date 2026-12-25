@@ -108,24 +108,43 @@ async function volumes(sql: Q, now: Date, today: string, prior: string[], filter
   );
   return [...old, ...cur];
 }
-const barCache = new Map<string, Map<string, Bar[]>>();
-/** Completed sessions rarely change, so rows are reused until the stored set visible at `now` differs. */
+const barCache = new Map<string, { window: string; marks: Map<string, string>; bars: Map<string, Bar[]> }>();
+/** Completed sessions rarely change, so rows are reused until the stored set visible at `now` differs. Then only the instruments that changed are read again. */
 async function dailyBars(sql: Q, now: Date, from: string, last: string): Promise<Map<string, Bar[]>> {
   const where = sql`session_date between ${from} and ${last} and available_at <= ${now} and not imported and adjustment = 'split'`;
   const [v] = await sql<
     { db: string; n: string; at: string | null; sum: string | null }[]
   >`select (select oid::text from pg_database where datname = current_database()) db, count(*) n, max(available_at)::text at, sum(close * (volume % 1009 + 1))::text sum from desk.daily_bars where ${where}`;
-  const key = [v!.db, from, last, v!.n, v!.at, v!.sum].join("|"),
+  const window = [v!.db, from, last].join("|"),
+    key = [window, v!.n, v!.at, v!.sum].join("|"),
     hit = barCache.get(key);
-  if (hit) return hit;
-  const rows = await sql<
-    { id: string; feed: string; bars: [string, number, number, number, number, number][] }[]
-  >`select distinct on (instrument_id) instrument_id id, feed, jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars
-    from desk.daily_bars where ${where} group by instrument_id, feed order by instrument_id, max(session_date) desc, feed`;
-  const made = new Map(rows.map((r) => [r.id, r.bars.map(([date, open, high, low, close, volume]) => ({ date, open, high, low, close, volume }))]));
+  if (hit) return hit.bars;
+  // Read before the rows: a change in between then shows up as a difference next time instead of being missed.
+  const marks = new Map(
+      (
+        await sql<
+          { id: string; mark: string }[]
+        >`select instrument_id id, md5(string_agg(concat_ws(',', feed, session_date, open, high, low, close, volume), ';' order by feed, session_date)) mark
+          from desk.daily_bars where ${where} group by instrument_id`
+      ).map((r) => [r.id, r.mark]),
+    ),
+    base = [...barCache.values()].findLast((c) => c.window === window),
+    stale = [...marks].filter(([id, mark]) => base?.marks.get(id) !== mark).map(([id]) => id);
+  const rows = stale.length
+    ? await sql<
+        { id: string; feed: string; bars: [string, number, number, number, number, number][] }[]
+      >`select distinct on (instrument_id) instrument_id id, feed, jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars
+    from desk.daily_bars where ${where} ${base ? sql`and instrument_id = any(${stale})` : sql``} group by instrument_id, feed order by instrument_id, max(session_date) desc, feed`
+    : [];
+  const bars = new Map([...(base?.bars ?? [])].filter(([id]) => marks.has(id)));
+  for (const r of rows)
+    bars.set(
+      r.id,
+      r.bars.map(([date, open, high, low, close, volume]) => ({ date, open, high, low, close, volume })),
+    );
   if (barCache.size > 7) barCache.delete(barCache.keys().next().value!);
-  barCache.set(key, made);
-  return made;
+  barCache.set(key, { window, marks, bars });
+  return bars;
 }
 /** Everything here is limited to what had become available by `now`. */
 export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): Promise<Snapshot> {
@@ -319,7 +338,8 @@ export async function refreshEligibility(sql: Db, now: Date, p: Params, configId
     select i.id, i.security_type type, case when s.kind = 'spac' then 'a SPAC shell' else s.status end status, i.active, i.tradable, b.bars, b.feed, exists (select 1 from desk.corporate_actions c where c.instrument_id = i.id and not c.resolved and c.available_at <= ${now}) unresolved
     from desk.instruments i join desk.issuers s on s.id = i.issuer_id
     left join lateral (select feed, jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars from desk.daily_bars where instrument_id = i.id and session_date between ${done.at(-p.minSessions)?.date ?? last} and ${last} and available_at <= ${now} and not imported and adjustment = 'split' group by feed order by max(session_date) desc limit 1) b on true
-    where i.valid_to is null and not i.is_benchmark and b.bars is not null`;
+    where i.valid_to is null and not i.is_benchmark and b.bars is not null
+      and not exists (select 1 from desk.eligibility g where g.instrument_id = i.id and g.as_of = ${last})`;
   const fixed = await onNewBasis(
     sql,
     now,

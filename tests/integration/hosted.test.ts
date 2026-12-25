@@ -39,3 +39,24 @@ it("judges events the same together as one at a time", async () => {
   expect(together.length).toBeGreaterThan(0);
   expect(together).toEqual(alone.filter(Boolean));
 });
+it("keeps daily prices in step when one stock changes, appears or loses its history", async () => {
+  const closes = async () => new Map([...(await snapshot(w.sql, T, DEFAULTS)).items].map(([id, m]) => [id, m.bars.map((b) => `${b.date} ${b.close}`)])),
+    stored = async () => {
+      const s = await snapshot(w.sql, T, DEFAULTS),
+        dates = [...s.items.values()].flatMap((m) => m.bars.map((b) => b.date)).sort(),
+        rows = await w.sql<{ id: string; d: string; c: number }[]>`select instrument_id id, session_date::text d, close::float c from desk.daily_bars
+          where session_date between ${dates[0]!} and ${dates.at(-1)!} and available_at <= ${T} and not imported and adjustment = 'split' order by instrument_id, session_date`;
+      return Map.groupBy(rows, (r) => r.id);
+    },
+    check = async () => {
+      const got = await closes();
+      for (const [id, rows] of await stored()) expect(got.get(id)).toEqual(rows.map((r) => `${r.d} ${r.c}`));
+    };
+  await check();
+  const [one, two] = (await w.sql<{ id: string }[]>`select distinct instrument_id id from desk.daily_bars order by 1`).map((r) => r.id);
+  await w.sql`update desk.daily_bars set close = high where instrument_id = ${one!}`;
+  await check();
+  await w.sql`delete from desk.daily_bars where instrument_id = ${two!}`;
+  await check();
+  expect((await closes()).get(two!) ?? []).toEqual([]);
+});
