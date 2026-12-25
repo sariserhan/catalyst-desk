@@ -26,7 +26,7 @@ export const ALLOWED: Record<string, string[]> = {
   "public.api.bsky.app": ["/xrpc/com.atproto.identity.resolveHandle"],
   "api.sam.gov": ["/opportunities/v2/search"],
   "api.adanos.com": ["/reddit/stocks/v1/", "/x/stocks/v1/"],
-  "app.sentisense.ai": ["/api/v1/stocks/"],
+  "app.sentisense.ai": ["/api/v1/stocks/", "/api/v1/trackers/", "/api/v1/documents/", "/api/v2/market-mood"],
   "finnhub.io": ["/api/v1/"],
   "data.alpaca.markets": ["/v2/stocks/", "/v1/corporate-actions"],
   "paper-api.alpaca.markets": ["/v2/assets", "/v2/calendar", "/v2/clock"],

@@ -66,7 +66,7 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
   const n = story(c),
     m = moved(c);
   return (
-    <article>
+    <article className="card">
       <div className="flex flex-wrap items-center gap-2">
         <StateTag state={c.state} />
         <StageTag stage={c.stage} />

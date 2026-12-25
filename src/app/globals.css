@@ -2,6 +2,7 @@
 @import "tailwindcss";
 @theme inline {
   --font-sans: "Public Sans Variable", system-ui, sans-serif;
+  --color-page: var(--page);
   --color-canvas: var(--canvas);
   --color-raised: var(--raised);
   --color-ink: var(--ink);
@@ -16,18 +17,19 @@
 }
 :root {
   color-scheme: light;
-  --rail: 12rem;
-  --canvas: #fbf9f4;
-  --raised: #f3f0e8;
-  --ink: #1c1d1b;
-  --soft: #5c5e58;
-  --rule: #dcd8cc;
-  --good: #0b6b62;
-  --open: #875200;
-  --bad: #9c3522;
-  --good-wash: #e0eeea;
-  --open-wash: #f6ead2;
-  --bad-wash: #f6e1db;
+  --rail: 14rem;
+  --page: #f4f7fb;
+  --canvas: #ffffff;
+  --raised: #eef2f7;
+  --ink: #141a26;
+  --soft: #51607a;
+  --rule: #dfe5ee;
+  --good: #14704a;
+  --open: #855000;
+  --bad: #b3261e;
+  --good-wash: #e1f3e9;
+  --open-wash: #fdf0d5;
+  --bad-wash: #fde7e5;
   --up: #0a8f6a;
   --down: #c8402a;
   --s1: #2a78d6;
@@ -38,17 +40,18 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --canvas: #191a18;
-    --raised: #232421;
-    --ink: #ecebe5;
-    --soft: #a9aaa2;
-    --rule: #3a3b36;
-    --good: #6fc4b7;
-    --open: #e0ae5c;
-    --bad: #ee9480;
-    --good-wash: #1d3330;
-    --open-wash: #3a2f1a;
-    --bad-wash: #40241d;
+    --page: #0b0f16;
+    --canvas: #131924;
+    --raised: #1c2431;
+    --ink: #e8edf5;
+    --soft: #a3b0c4;
+    --rule: #2a3444;
+    --good: #6fd3a0;
+    --open: #e5b45f;
+    --bad: #f29a8e;
+    --good-wash: #153527;
+    --open-wash: #382c14;
+    --bad-wash: #43211e;
     --up: #23a07f;
     --down: #e0573f;
     --s1: #3987e5;
@@ -62,7 +65,7 @@
     border-color: var(--rule);
   }
   html {
-    background: var(--canvas);
+    background: var(--page);
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
@@ -94,6 +97,9 @@
   /* On a wide screen the page runs from the stock list to where a centred 72rem page would end, so only the left side grows. */
   .page {
     @apply mx-auto max-w-6xl px-4 lg:mr-[max(0px,calc((100%+var(--rail)-72rem)/2))] lg:max-w-[90rem];
+  }
+  .card {
+    @apply min-w-0 rounded-xl border border-rule bg-canvas p-4 sm:p-5;
   }
   .btn {
     @apply inline-flex min-h-9 items-center justify-center rounded-md border border-rule bg-canvas px-3 text-sm font-medium hover:bg-raised disabled:opacity-50;

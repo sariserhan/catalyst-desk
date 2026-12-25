@@ -7,6 +7,7 @@ import { openPaper } from "@/engine/journal";
 import { refreshEligibility } from "@/engine/market";
 import { ensureAccounts } from "@/engine/shadow";
 import { assertMode, type Db } from "@/server/db";
+import { demoTalk } from "./talk";
 import { companies, dailyBars, directory, FIRST, intradayBars, LAST, quotesAt, SEED, sessions, START, stories, toDocument, WARM_FROM } from "./market";
 
 const MIN = 60_000,
@@ -122,6 +123,7 @@ export async function advanceTo(sql: Db, target: Date, o: { autoOwner?: boolean 
     stories.forEach((x, n) => {
       if (+x.at + LEAD > +prev && +x.at + LEAD <= +t) (docs[x.source] ??= []).push(toDocument(x, n, ids.get(companies[x.company]!.symbol)!));
     });
+    if (etDate(t) !== etDate(prev) || +t === +START) await demoTalk(sql, t);
     if (Object.keys(docs).length) await applyBatch(sql, { documents: docs, records: 0, bytes: 0 }, t);
     await sql`update desk.connectors set last_attempt = ${t}, last_success = ${t}, last_observation = ${t}`;
     if (closed.length || !(await sql`select 1 from desk.eligibility limit 1`).length) await refreshEligibility(sql, t, cfg.params, cfg.id);

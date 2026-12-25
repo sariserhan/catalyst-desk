@@ -2,7 +2,7 @@ import { parseFeed } from "@/providers/parse";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { envSchema } from "@/server/env";
-import { ProviderError, type Fetcher } from "@/providers/http";
+import { checkUrl, ProviderError, type Fetcher } from "@/providers/http";
 import {
   adanos,
   parseMarketCap,
@@ -14,8 +14,8 @@ import {
   parseOwnership,
   parseQuotes,
   parseSam,
-  sentisense,
 } from "@/providers/keyed";
+import { marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
 import { talkOf } from "@/components/format";
 import { FEEDS, leads, parseDirectory, parseHalts, PUBLIC_ADAPTERS, securityType, sponsorOf, trialChange } from "@/providers/public";
 import type { Context } from "@/providers/types";
@@ -174,12 +174,20 @@ describe("documented shapes", () => {
         mentions: 1840,
         mentionsAvg30d: 1201.4,
         bySource: [{ source: "News", direction: "Bullish", mentionShare: 58, value: 0.18 }],
+        scoreSparkline: [12.4, null, -3.2],
+        drivers: [{ title: "Apple <b>wins</b>", tone: 0.8 }],
       };
     const r = await ask({ isPreview: false, data });
     expect(r.row).toMatchObject({
       source: "sentisense",
       mentions: 1840,
-      detail: { usual: 1201, tone: "Bullish", shares: [{ where: "News", share: 58, tone: "Bullish" }] },
+      detail: {
+        usual: 1201,
+        tone: "Bullish",
+        shares: [{ where: "News", share: 58, tone: "Bullish" }],
+        scores: [12, null, -3],
+        headlines: [{ title: "Apple wins", tone: 0.8 }],
+      },
     });
     expect(talkOf(r.row!.detail)).toBe(" (usually about 1201 a day; News 58%; tone mostly hopeful)");
     expect(talkOf({})).toBe("");
@@ -195,6 +203,75 @@ describe("documented shapes", () => {
       );
     expect((await missing(404)).row).toBeNull();
     await expect(missing(500)).rejects.toThrow();
+  });
+  it("SentiSense mood, movers, stories and links keep only what the page needs", async () => {
+    const urls: string[] = [],
+      reply = (body: object) =>
+        ctx(async (u) => {
+          urls.push(u);
+          return ok(JSON.stringify(body));
+        });
+    const at = Date.parse("2026-12-24T12:00:00Z") / 1000,
+      doc = (o: object) => ({
+        url: "https://x.com/someone/1",
+        source: "X",
+        sourceName: "@someone",
+        published: at,
+        sentiment: [{ ticker: "AAPL", sentiment: "NEGATIVE" }],
+        ...o,
+      });
+    const links = await posts(
+      reply({
+        documents: [
+          doc({}),
+          doc({ url: "javascript:alert(1)" }),
+          doc({ source: "MYSTERY" }),
+          doc({ source: "NEWS", sourceName: null, url: "https://news.example/a", published: at + 60, sentiment: [] }),
+          ...Array.from({ length: 9 }, (_, i) => doc({ source: "REDDIT", url: `https://reddit.com/${i}` })),
+        ],
+      }),
+      "AAPL",
+    );
+    const kept = links.row!.detail.links as { where: string; by: string | null; tone: string | null }[];
+    expect(kept[0]).toMatchObject({ where: "News", by: "news.example", tone: null });
+    expect(kept.filter((l) => l.where === "Reddit")).toHaveLength(6);
+    expect(kept.find((l) => l.where === "X")).toMatchObject({ by: null, tone: "negative" });
+    expect(kept).toHaveLength(8);
+    expect((await posts(reply({ documents: [] }), "AAPL")).row).toBeNull();
+    const metric = (label: string, value: unknown) => ({ label, value });
+    const movers = await moodMovers(
+      reply({
+        data: {
+          asOf: "2026-12-24",
+          rows: [
+            {
+              rowId: "NKE",
+              metrics: [metric("SentiSense Score (30d avg)", 20.5), metric("7-day Score vs its 30-day average", -36.4), metric("Mentions (7d)", 1492)],
+            },
+            { rowId: "ZZZ", metrics: [metric("Mentions (7d)", 5)] },
+          ],
+        },
+      }),
+    );
+    expect(movers.rows).toHaveLength(1);
+    expect(movers.rows[0]).toMatchObject({ source: "sentisense:movers", symbol: "NKE", mentions: 1492, detail: { month: 21, week: -16 } });
+    const mood = await marketMood(
+      reply({
+        market: { currentScore: 57.6, phase: "Optimism", weeklyChange: 17.8, history: [{ date: "2026-12-24", score: 57.6 }] },
+        sectors: { Energy: { currentScore: 43.9, phase: "Anxiety" }, Utilities: { currentScore: 56.1, phase: "Optimism", weeklyChange: 2 } },
+      }),
+      new Date("2026-12-24T15:00:00Z"),
+    );
+    expect(mood.mood).toMatchObject({ score: 58, change: 18, sectors: [{ name: "Utilities" }, { name: "Energy", change: null }] });
+    const story = (title: string, impactScore: number) => ({
+      cluster: { title, clusterSize: 2, averageSentiment: 0.5 },
+      tickers: ["MO"],
+      impactScore,
+      brokeAt: at,
+    });
+    expect((await topStories(reply([story("Small", 1), story("Big", 4)]))).stories.map((s) => s.title)).toEqual(["Big", "Small"]);
+    await expect(topStories(reply({ changed: true }))).rejects.toBeInstanceOf(ProviderError);
+    for (const u of urls) expect(() => checkUrl(u)).not.toThrow();
   });
   it("Adanos sends its own key only", async () => {
     const seen: Record<string, string>[] = [];

@@ -41,13 +41,13 @@ export function Stocks({ list, folded = false }: { list: Stock[]; folded?: boole
       </details>
     );
   return (
-    <nav ref={box} aria-label="Stocks" className="sticky top-0 hidden h-dvh overflow-y-auto border-r lg:block">
-      <div className="sticky top-0 border-b bg-canvas px-4 py-3">
+    <nav ref={box} aria-label="Stocks" className="relative min-h-0 flex-1 overflow-y-auto border-t">
+      <div className="sticky top-0 bg-canvas px-4 py-3">
         <h2 className="text-sm">
           Stocks <span className="font-normal text-soft">({list.length})</span>
         </h2>
       </div>
-      {list.length ? <div className="pt-2">{links}</div> : <p className="px-4 py-3 text-sm text-soft">Stocks appear here once there is news about them.</p>}
+      {list.length ? links : <p className="px-4 py-3 text-sm text-soft">Stocks appear here once there is news about them.</p>}
     </nav>
   );
 }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ActionForm, Live, SearchKey } from "@/components/client";
 import { dateTime, day, time } from "@/components/format";
+import { Menu } from "@/components/menu";
 import { Stocks } from "@/components/stocks";
 import { Tag } from "@/components/ui";
 import { demoControl, logout, runSearch } from "@/server/actions";
@@ -23,7 +24,15 @@ export default async function Desk({ children }: { children: React.ReactNode }) 
         Skip to content
       </a>
       <div className="lg:grid lg:grid-cols-[var(--rail)_minmax(0,1fr)]">
-        <Stocks list={list} />
+        <div className="sticky top-0 hidden h-dvh flex-col border-r bg-canvas lg:flex">
+          <Link href="/" className="px-4 pt-4 pb-3 text-lg font-semibold tracking-tight">
+            Catalyst Desk
+          </Link>
+          <Menu unread={s.unread} urgent={!!s.urgent} />
+          <div className="mt-4 flex min-h-0 flex-1 flex-col">
+            <Stocks list={list} />
+          </div>
+        </div>
         <div className="min-w-0">
           {demo ? (
             <div className="border-b bg-open-wash">
@@ -51,41 +60,20 @@ export default async function Desk({ children }: { children: React.ReactNode }) 
           ) : null}
           <Live version="" every={demo ? (s.playing ? 3000 : 15000) : 20000} />
           <SearchKey />
-          <header className="border-b">
-            <div className="page flex flex-wrap items-center gap-x-6 gap-y-2 py-2.5">
-              <Link href="/" className="font-semibold">
+          <header className="border-b bg-canvas">
+            <div className="page flex flex-wrap items-center gap-x-5 gap-y-2 py-2.5 text-sm text-soft">
+              <Link href="/" className="text-base font-semibold text-ink lg:hidden">
                 Catalyst Desk
               </Link>
-              <nav aria-label="Main" className="order-3 -mx-1 flex w-full gap-x-4 overflow-x-auto px-1 text-sm md:order-none md:w-auto">
-                {[
-                  ["/", "Today"],
-                  ["/search", "Search"],
-                  ["/position", "Position"],
-                  ["/results", "Results"],
-                  ["/settings", "Settings"],
-                  ["/learn", "Learn"],
-                ].map(([h, l]) => (
-                  <Link key={h} href={h!} className="py-1 hover:underline">
-                    {l}
-                    {l === "Position" && s.unread ? (
-                      <span className={`tag ml-1 ${s.urgent ? "bg-bad-wash text-bad" : "bg-raised text-soft"}`}>
-                        {s.unread}
-                        <span className="sr-only"> unread alerts</span>
-                      </span>
-                    ) : null}
-                  </Link>
-                ))}
-              </nav>
-              <form action={runSearch} role="search" className="ml-auto w-full sm:w-64">
+              <form action={runSearch} role="search" className="order-last w-full sm:order-none sm:w-72 lg:w-96">
                 <label className="sr-only" htmlFor="global-search">
                   Search evidence
                 </label>
                 <input id="global-search" name="q" className="field" placeholder="Search evidence" aria-keyshortcuts="Control+K Meta+K /" maxLength={200} />
               </form>
-            </div>
-            <div className="page flex flex-wrap items-center gap-x-5 gap-y-1 pb-2 text-sm text-soft">
-              <span>{demo ? "Demo" : "Research"}</span>
-              <span>{market}</span>
+              <span className="sm:ml-auto">
+                <span className="font-medium text-ink">{demo ? "Demo" : "Market"}</span> {market}
+              </span>
               <Link href="/settings" className="hover:underline">
                 {stalled ? (
                   <Tag tone="bad">Collector is not running</Tag>
@@ -99,9 +87,12 @@ export default async function Desk({ children }: { children: React.ReactNode }) 
                   "No sources connected"
                 )}
               </Link>
-              <form action={logout} className="ml-auto">
+              <form action={logout}>
                 <button className="hover:underline">Sign out</button>
               </form>
+            </div>
+            <div className="page pb-2 lg:hidden">
+              <Menu unread={s.unread} urgent={!!s.urgent} row />
             </div>
           </header>
           {list.length ? <Stocks list={list} folded /> : null}

@@ -46,9 +46,19 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   await expect(outlook.getByText("The blue part has not happened")).toBeVisible();
   await outlook.getByText("Show as a table").click();
   await expect.poll(() => outlook.getByRole("table").last().getByRole("row").count()).toBeGreaterThan(18);
+  // The stock with the biggest jump comes first, and one without a story says so.
+  await page.goto("/talk");
+  const top = page.getByRole("region", { name: "Who is suddenly being talked about?" }).getByRole("listitem").filter({ hasText: "the normal talk" });
+  await expect(top.first()).toContainText("No confirmed reason found");
+  await page.getByRole("link", { name: /^Real news found/ }).click();
+  await expect(page).toHaveURL(/show=news/);
+  await expect(top.first()).toContainText("ZALD");
+  const loud = await top.first().getByRole("link").first().getAttribute("href");
   for (const scheme of ["light", "dark"] as const)
     for (const [name, path] of [
       ["today", "/"],
+      ["talk", "/talk"],
+      ["talk-stock", loud!],
       ["search", "/search"],
       ["event", event!],
       ["position", "/position"],
@@ -62,6 +72,9 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
       await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
       const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (over > 0) problems.push(`${name}: ${over}px sideways`);
+      // The security policy silently drops inline styles, which once left every bar empty.
+      const styled = await page.locator("main [style]").count();
+      if (styled) problems.push(`${name}: ${styled} inline styles`);
       const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
       for (const v of axe.violations)
         problems.push(

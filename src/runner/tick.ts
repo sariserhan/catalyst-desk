@@ -13,10 +13,13 @@ import { loadAliases, recheckMatches } from "@/engine/ingest";
 import { ensureAccounts } from "@/engine/shadow";
 import { liveSymbols } from "@/engine/watchlist";
 import { ProviderError, safeFetch, type Fetcher } from "@/providers/http";
-import { adanos, KEYED_ADAPTERS, sentisense } from "@/providers/keyed";
+import { adanos, KEYED_ADAPTERS } from "@/providers/keyed";
 import { FEEDS, PUBLIC_ADAPTERS } from "@/providers/public";
-import type { Adapter, Context, FeedRow, FocusRow } from "@/providers/types";
+import { marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
+import type { Adapter, Batch, Context, FeedRow, FocusRow } from "@/providers/types";
 import { cached, recordTransfer, type Db } from "@/server/db";
+import { rank } from "@/domain/talk";
+import { talk } from "@/server/talk";
 import type { Env } from "@/server/env";
 import { acquire, release } from "./lease";
 import { lookupsLeft, reserve, scansRemaining, settle } from "./quota";
@@ -63,6 +66,8 @@ export async function registerSources(sql: Db) {
       ["adanos:reddit", "adanos", "Adanos Reddit", "aggregate", 90],
       ["adanos:x", "adanos", "Adanos X", "aggregate", 90],
       ["sentisense", "sentisense", "SentiSense", "aggregate", 90],
+      ["sentisense:movers", "sentisense", "SentiSense mood changes", "aggregate", 90],
+      ["sentisense:posts", "sentisense", "SentiSense post links", "aggregate", 30],
     ].map(([id, connector, name, tier, days]) => ({
       id: id as string,
       connector: connector as string,
@@ -74,7 +79,7 @@ export async function registerSources(sql: Db) {
     })),
   ];
   await sql`insert into desk.sources ${sql(rows)} on conflict (id) do nothing`;
-  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "How much 40 stocks a day are talked about, and in what tone" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
+  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "Market mood, top stories, and how much about 30 stocks a day are talked about" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
 }
 /** Backoff doubles from one minute to six hours, with jitter, and never undercuts Retry-After. */
 export function backoffS(failures: number, retryAfterS = 0, random = Math.random()): number {
@@ -120,7 +125,7 @@ export async function compact(sql: Db, now: Date, pressure: number) {
   await sql`delete from desk.fetch_runs where started_at < ${ago(tight ? 3 : 14)}`;
   await sql`delete from desk.attention where at < ${ago(tight ? 14 : 60)}`;
   // Post extracts are other people's words, so they are kept for a month at most.
-  await sql`update desk.attention set detail = detail - 'extracts' where at < ${ago(30)} and detail ? 'extracts'`;
+  await sql`update desk.attention set detail = detail - 'extracts' - 'headlines' - 'links' where at < ${ago(30)} and detail ?| array['extracts','headlines','links']`;
   await sql`delete from desk.analyses where at < ${ago(tight ? 7 : 45)}`;
   await sql`delete from desk.jobs where status in ('done','failed') and run_after < ${ago(7)}`;
   await sql`update desk.documents set title = '[expired]', excerpt = '', author = null, url = null, deleted_at = ${now} where expires_at <= ${now} and deleted_at is null`;
@@ -129,46 +134,104 @@ export async function compact(sql: Db, now: Date, pressure: number) {
 const URGENT = (sql: Db) =>
   sql`e.stage in ('unverified','reported','disputed') desc, exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.pinned) desc, e.last_material_at desc`;
 /** Weekday hours only, because the service updates four times each weekday. The cap is below the free plan's 1,000 a month. */
-const TALK = { cap: 950, perDay: 40, perPass: 4, fromHour: 8, toHour: 20 };
+/** 40 calls a weekday is at most 920 a month: 29 stocks, 4 lists of links to posts, 4 rounds of top stories, 2 of the market's mood and 1 of mood changes. */
+const TALK = { cap: 950, stocks: 29, links: 4, perPass: 3, fromHour: 8, toHour: 20, stories: [8, 11, 14, 17], mood: [8, 16], movers: [8] };
 async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {
   if (!o.env.SENTISENSE_API_KEY) return null;
   const [c] = await sql<
     { cursor: { asked?: Record<string, string> }; paused: boolean; next_due: Date | null; circuit_until: Date | null }[]
   >`select cursor, paused, next_due, circuit_until from desk.connectors where id = 'sentisense'`;
-  if (!c || c.paused || (c.circuit_until && c.circuit_until > o.now) || (c.next_due && c.next_due > o.now)) return null;
-  const day = etDate(o.now);
-  if (!sessionFor(day) || o.now < etInstant(day, TALK.fromHour) || o.now >= etInstant(day, TALK.toHour)) return null;
+  if (!c || c.paused || (c.circuit_until && c.circuit_until > o.now) || (c.next_due && c.next_due > o.now && !(o.force && o.only))) return null;
+  const day = etDate(o.now),
+    hour = (+o.now - +etInstant(day, 0)) / 3_600_000;
+  if (!o.force && (!sessionFor(day) || hour < TALK.fromHour || hour >= TALK.toHour)) return null;
+  // What was already asked for today. Names starting with # are lists rather than stocks.
   const asked = Object.fromEntries(Object.entries(c.cursor.asked ?? {}).filter(([, d]) => d === day)),
-    room = Math.min(TALK.perPass, TALK.perDay - Object.keys(asked).length);
-  if (room <= 0) return null;
-  const picks = await sql<{ symbol: string }[]>`select symbol from (
-      select distinct on (i.symbol) i.symbol, row_number() over (order by ${URGENT(sql)}) turn from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null and i.security_type in ('common','adr')
-      where e.stage in ('unverified','reported','confirmed','disputed') and e.last_material_at > ${new Date(+o.now - 5 * 86_400_000)} and i.symbol <> all(${Object.keys(asked)}) order by i.symbol, turn
-    ) x order by turn limit ${room}`;
-  if (!picks.length) return null;
+    names = Object.keys(asked),
+    stocks = names.filter((n) => !n.startsWith("#")),
+    due = (what: "stories" | "mood" | "movers") => {
+      const h = TALK[what].findLast((x) => x <= hour) ?? (o.force ? 0 : null);
+      return h === null || asked[`#${what}:${h}`] ? [] : [{ what, key: `#${what}:${h}` }];
+    },
+    lists = [...due("mood"), ...due("stories"), ...due("movers")],
+    room = Math.min(TALK.perPass, TALK.stocks - stocks.length);
+  const rows = await talk(sql, o.now),
+    { loud } = rank(rows),
+    linked = loud.find((r) => !asked[`#links:${r.symbol}`]),
+    links = names.filter((n) => n.startsWith("#links:")).length < TALK.links && linked ? [linked.symbol] : [];
+  // Stories, stocks people suddenly talk about, and stocks whose mood swung take turns. Unproven stories and pinned stocks lead the first group.
+  const stories =
+      room > 0
+        ? await sql<{ symbol: string }[]>`select x.symbol from (
+              select i.symbol, row_number() over (order by ${URGENT(sql)}) turn from desk.events e join lateral (select id, symbol from desk.instruments where issuer_id = e.issuer_id and valid_to is null and security_type in ('common','adr') order by security_type = 'common' desc, length(symbol), symbol limit 1) i on true where e.stage in ('unverified','reported','confirmed','disputed') and e.last_material_at > ${new Date(+o.now - 5 * 86_400_000)}
+              union all select symbol, 1.5 from desk.watchlist w join desk.instruments i on i.id = w.instrument_id and i.valid_to is null where w.pinned
+            ) x where x.symbol <> all(${stocks}) group by x.symbol order by min(x.turn), x.symbol limit ${room}`
+        : [],
+    swung =
+      room > 0
+        ? await sql<
+            { symbol: string }[]
+          >`select i.symbol from desk.attention a join desk.instruments i on i.issuer_id = a.issuer_id and i.valid_to is null and i.security_type in ('common','adr')
+            where a.source_id = 'sentisense:movers' and a.at > ${new Date(+o.now - 4 * 86_400_000)} and i.symbol <> all(${stocks}) order by a.at desc, abs((a.detail->>'week')::int - (a.detail->>'month')::int) desc limit ${room}`
+        : [],
+    rising = loud.filter((r) => !asked[r.symbol]),
+    picks = [...new Set(Array.from({ length: Math.max(0, room) }, (_, i) => [stories[i]?.symbol, rising[i]?.symbol, swung[i]?.symbol]).flat())]
+      .filter((x): x is string => !!x)
+      .slice(0, Math.max(0, room));
+  if (!picks.length && !lists.length && !links.length) return null;
   return guarded(sql, "sentisense", 3_600, o, async () => {
     // Record the names first: a crash must not ask for them again.
-    for (const p of picks) asked[p.symbol] = day;
+    for (const k of [...lists.map((l) => l.key), ...links.map((s) => `#links:${s}`), ...picks]) asked[k] = day;
     await sql`update desk.connectors set cursor = ${sql.json({ asked })} where id = 'sentisense'`;
-    let records = 0,
-      bytes = 0;
-    const notes: string[] = [];
-    for (const { symbol } of picks) {
+    const total = { records: 0, bytes: 0 },
+      notes: string[] = [];
+    const store = async (attention: NonNullable<Batch["attention"]>) => {
+        if (attention.length) await applyBatch(sql, { attention, records: attention.length, bytes: 0 }, o.now);
+        total.records += attention.length;
+      },
+      keep = async (key: string, value: unknown) => {
+        await sql`insert into desk.settings values (${key}, ${sql.json(value as never)}, ${o.now}) on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`;
+        total.records++;
+      };
+    const read: Record<(typeof lists)[number]["what"], () => Promise<void>> = {
+      mood: async () => {
+        const r = await marketMood(ctx, o.now);
+        total.bytes += r.bytes;
+        await keep("talk:mood", r.mood);
+      },
+      stories: async () => {
+        const r = await topStories(ctx);
+        total.bytes += r.bytes;
+        if (r.stories.length) await keep("talk:stories", { at: o.now.toISOString(), list: r.stories });
+      },
+      movers: async () => {
+        const r = await moodMovers(ctx);
+        total.bytes += r.bytes;
+        await store(r.rows);
+      },
+    };
+    const one = async (get: typeof sentisense, symbol: string) => {
+      const r = await get(ctx, symbol);
+      total.bytes += r.bytes;
+      await store(r.row ? [r.row] : []);
+    };
+    for (const work of [...lists.map((l) => read[l.what]), ...picks.map((s) => () => one(sentisense, s)), ...links.map((s) => () => one(posts, s))]) {
       const r = await reserve(sql, { provider: "sentisense", cap: TALK.cap, cost: 1, purpose: "scan", now: o.now });
       if (!r) {
         notes.push("the free allowance is used up");
         break;
       }
       try {
-        const got = await sentisense(ctx, symbol);
-        bytes += got.bytes;
-        if (got.row) await applyBatch(sql, { attention: [got.row], records: 1, bytes: got.bytes }, o.now);
-        records += got.row ? 1 : 0;
+        await work();
+      } catch (e) {
+        // One reply in an unknown shape must not cost the others their turn.
+        if (!(e instanceof ProviderError) || e.kind !== "malformed") throw e;
+        notes.push(e.message);
       } finally {
         await settle(sql, r);
       }
     }
-    return { records, bytes, notes, cursor: { asked } };
+    return { ...total, notes, cursor: { asked } };
   });
 }
 async function runAdanos(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {

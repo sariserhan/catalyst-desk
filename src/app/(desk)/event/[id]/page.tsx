@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActionForm } from "@/components/client";
 import { Lead, PaperPreview, Scores, Watch } from "@/components/card";
@@ -70,6 +71,9 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             <input type="hidden" name="event" value={c.event_id} />
             <button className="btn">Refresh prices</button>
           </ActionForm>
+          <Link className="btn" href={`/talk/${encodeURIComponent(c.symbol)}`} prefetch={false}>
+            What people say
+          </Link>
         </div>
         {!held && (
           <div className="mt-3">

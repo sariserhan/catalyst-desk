@@ -182,7 +182,17 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
             ))}
           </ol>
         ) : (
-          <p className="text-sm text-soft">Nothing stored matches. Remove a filter, or check in Settings which sources are connected.</p>
+          <p className="text-sm text-soft">
+            Nothing stored matches. Remove a filter, or check in Settings which sources are connected.
+            {/^\$?[a-z][a-z.]{0,5}$/i.test(f.text?.trim() ?? "") ? (
+              <>
+                {" "}
+                <Link className="link" href={`/talk/${encodeURIComponent(f.text!.trim().replace("$", "").toUpperCase())}`} prefetch={false}>
+                  See what people say about {f.text!.trim().replace("$", "").toUpperCase()}
+                </Link>
+              </>
+            ) : null}
+          </p>
         )}
       </Section>
       <Section

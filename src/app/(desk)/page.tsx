@@ -56,7 +56,7 @@ export default async function Today() {
         </p>
       )}
       {lead ? (
-        <div className="grid gap-8 lg:grid-cols-[1fr_17rem]">
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_17rem]">
           <div className="min-w-0">
             <Lead c={lead}>
               <div className="mt-4 flex flex-wrap items-start gap-2">

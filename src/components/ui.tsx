@@ -17,7 +17,7 @@ export const StateTag = ({ state }: { state: string }) => <Tag tone={STATE[state
 export const StageTag = ({ stage }: { stage: string }) => <Tag tone={STAGE[stage]?.tone}>{STAGE[stage]?.label ?? stage}</Tag>;
 /** `about` says in one or two plain sentences what the section is for. */
 export const Section = ({ title, children, aside, id, about }: { title: string; children: ReactNode; aside?: ReactNode; id?: string; about?: ReactNode }) => (
-  <section id={id} className="scroll-mt-4 border-t pt-5" aria-label={title}>
+  <section id={id} className="card scroll-mt-4" aria-label={title}>
     <div className={`flex flex-wrap items-baseline justify-between gap-2 ${about ? "mb-1" : "mb-3"}`}>
       <h2>{title}</h2>
       {aside && <div className="text-sm text-soft">{aside}</div>}
