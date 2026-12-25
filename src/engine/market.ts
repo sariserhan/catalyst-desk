@@ -261,11 +261,15 @@ export async function baselineFor(
   return bar ? { price: bar.close, label: "preceding regular close", at: prior.closeAt } : null;
 }
 export async function binaryInHold(sql: Q, s: Snapshot, issuerId: string, p: Params): Promise<string | null> {
+  return (await binariesInHold(sql, s, [issuerId], p)).get(issuerId) ?? null;
+}
+/** The first scheduled make-or-break date inside the planned hold, for each company that has one. */
+export async function binariesInHold(sql: Q, s: Snapshot, issuerIds: string[], p: Params): Promise<Map<string, string>> {
   const end = nthSession(etDate(s.now), p.holdSessions, s.sessions)?.date ?? addDays(etDate(s.now), 14);
-  const [e] = await sql<
-    { title: string; d: string }[]
-  >`select title, on_date::text d from desk.calendar_events where issuer_id = ${issuerId} and binary_risk and cancelled_at is null and available_at <= ${s.now} and on_date between ${etDate(s.now)} and ${end} order by on_date limit 1`;
-  return e ? `${e.title} on ${e.d} falls inside the planned hold` : null;
+  const rows = await sql<
+    { issuer_id: string; title: string; d: string }[]
+  >`select distinct on (issuer_id) issuer_id, title, on_date::text d from desk.calendar_events where issuer_id = any(${issuerIds}) and binary_risk and cancelled_at is null and available_at <= ${s.now} and on_date between ${etDate(s.now)} and ${end} order by issuer_id, on_date`;
+  return new Map(rows.map((e) => [e.issuer_id, `${e.title} on ${e.d} falls inside the planned hold`]));
 }
 export function view(s: Snapshot, m: InstrumentMarket, o: { baseline: number | null; binary: string | null; manipulation?: boolean }): MarketView {
   const q = m.quote,

@@ -67,7 +67,7 @@ Nothing here is active. Skip it if the Linux computer is enough.
 2. Use a separate free PostgreSQL project with no paid add-ons, such as [Supabase Free](https://supabase.com/pricing). Keep its data API off for the `desk` schema.
 3. On your own computer, set `MIGRATION_DATABASE_URL` to the direct or session address (port 5432) and run `APP_MODE=research pnpm db:migrate`. Never migrate during a web build.
 4. Set `DATABASE_URL` for the app. On Vercel use the transaction pooler (port 6543).
-5. Connections to a remote database must present a trusted certificate. If yours uses its own authority, download its certificate and start the app with `NODE_EXTRA_CA_CERTS=/path/to/ca.crt`. Do not switch verification off.
+5. Connections to a remote database must present a trusted certificate. Supabase's is built in. If another server uses its own authority, download its certificate and start the app with `NODE_EXTRA_CA_CERTS=/path/to/ca.crt`. Do not switch verification off.
 6. In Vercel, for Production only, add as sensitive values: `APP_MODE=research`, `APP_ORIGIN` (the exact https address), `DATABASE_URL`, `OWNER_PASSWORD_HASH`, `SESSION_SECRET`. Do not add `MIGRATION_DATABASE_URL`, and give Preview none of these.
 7. Redeploy. Check sign-in, that a signed-out window sees nothing, and that data survives another redeploy.
 8. Choose exactly one runner:

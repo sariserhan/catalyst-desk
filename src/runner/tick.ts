@@ -229,17 +229,23 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
         rows = new Map(
           (
             await sql<
-              { id: string; enabled: boolean; paused: boolean; next_due: Date | null; circuit_until: Date | null; cursor: Record<string, unknown> }[]
-            >`select id, enabled, paused, next_due, circuit_until, cursor from desk.connectors`
+              { id: string; enabled: boolean; paused: boolean; next_due: Date | null; circuit_until: Date | null }[]
+            >`select id, enabled, paused, next_due, circuit_until from desk.connectors`
           ).map((r) => [r.id, r]),
         );
       const live = [...new Set([...(o.symbols ?? []), ...(await liveSymbols(sql))])].slice(0, 30),
-        feeds = await sql<
-          FeedRow[]
-        >`select id, name, url, issuer_id as "issuerId" from desk.sources where connector = 'announcements' and enabled and url is not null order by id`,
-        listed = await sql<
-          { symbol: string; cik: string | null }[]
-        >`select i.symbol, s.cik from desk.instruments i join desk.issuers s on s.id = i.issuer_id left join desk.watchlist w on w.instrument_id = i.id where i.valid_to is null and (w.instrument_id is not null or i.is_benchmark) order by i.is_benchmark desc, w.priority desc nulls last limit 180`;
+        feeds = await cached<FeedRow[]>(
+          sql,
+          "feeds",
+          () =>
+            sql`select id, name, url, issuer_id as "issuerId" from desk.sources where connector = 'announcements' and enabled and url is not null order by id`,
+        ),
+        listed = await cached<{ symbol: string; cik: string | null }[]>(
+          sql,
+          "listed",
+          () =>
+            sql`select i.symbol, s.cik from desk.instruments i join desk.issuers s on s.id = i.issuer_id left join desk.watchlist w on w.instrument_id = i.id where i.valid_to is null and (w.instrument_id is not null or i.is_benchmark) order by i.is_benchmark desc, w.priority desc nulls last, i.symbol limit 180`,
+        );
       const common = await cached<{ cik: string | null; symbol: string }[]>(
           sql,
           "common",
@@ -249,14 +255,18 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
         watched = await sql<
           { name: string }[]
         >`select distinct s.name from desk.watchlist w join desk.instruments i on i.id = w.instrument_id join desk.issuers s on s.id = i.issuer_id where s.sector = 'Healthcare' limit 20`;
-      const focus = await sql<
-          (FocusRow & { bare: boolean })[]
-        >`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf", s.industry is null bare from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null and i.security_type = 'common'
+      const focus = await cached<(FocusRow & { bare: boolean })[]>(
+          sql,
+          "focus",
+          () => sql`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf", s.industry is null bare from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null and i.security_type = 'common'
           left join desk.watchlist w on w.instrument_id = i.id left join desk.eligibility g on g.instrument_id = i.id and g.eligible and g.as_of = (select max(as_of) from desk.eligibility)
           where w.instrument_id is not null or g.instrument_id is not null order by w.instrument_id is null, g.median_dollar_volume desc nulls last, i.symbol`,
-        bare = await sql<
-          { cik: string }[]
-        >`select s.cik from desk.issuers s where s.cik is not null and s.industry is null and s.kind <> 'fund' order by s.cik`,
+        ),
+        bare = await cached<{ cik: string }[]>(
+          sql,
+          "bare",
+          () => sql`select s.cik from desk.issuers s where s.cik is not null and s.industry is null and s.kind <> 'fund' order by s.cik limit 100`,
+        ),
         aliases = await loadAliases(sql);
       const base = {
         focus: [...focus],
@@ -280,6 +290,14 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
         if (pressure >= 0.9 && a.priority >= 5) return false;
         return a.when === "session" ? state.phase === "open" || !!o.only : a.when === "weekday" ? sessionFor(day) !== null || !!o.only : true;
       });
+      // Saved positions can be long, so only the sources about to run send theirs.
+      const cursors = new Map(
+        due.length
+          ? (await sql<{ id: string; cursor: Record<string, unknown> }[]>`select id, cursor from desk.connectors where id = any(${due.map((a) => a.id)})`).map(
+              (r) => [r.id, r.cursor],
+            )
+          : [],
+      );
       // Risk inputs first, then the rest four at a time. A failure stays inside its own connector.
       for (const group of [
         due.filter((a) => a.priority <= 1),
@@ -291,7 +309,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
             ran[a.id] = await guarded(sql, a.id, a.everyS, o, async () => {
               const names = a.id === "alpaca_quotes" ? live : a.id === "alpaca_universe" ? common.map((c) => c.symbol) : listed.map((l) => l.symbol),
                 ciks = [...new Set(common.flatMap((c) => c.cik ?? []))],
-                b = await a.run({ ...base, cursor: rows.get(a.id)!.cursor, symbols: names, ciks });
+                b = await a.run({ ...base, cursor: cursors.get(a.id) ?? {}, symbols: names, ciks });
               // The newest quote is younger than the pass that asked for it, so it is judged by when it arrived.
               if (b.quotes?.length) at = arrived();
               await applyBatch(sql, b, b.quotes?.length ? at : o.now);

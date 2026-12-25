@@ -1,7 +1,7 @@
 import { prioritize, RULES_ID, standingOf, type Analysis, type Doc, type Dropped } from "@/domain/grounding";
 import { sha } from "@/domain/identity";
 import type { Stage, Tier } from "@/domain/extract";
-import type { Db } from "@/server/db";
+import { cached, type Db } from "@/server/db";
 import type { Env } from "@/server/env";
 import { analyze, marketWatch, modelStatus, warm } from "@/server/local-model";
 import { wait } from "./jetstream";
@@ -35,7 +35,10 @@ export async function brief(sql: Db, eventId: string, now: Date): Promise<Brief 
   >`select d.id::text, d.state, d.blockers, e.issuer_id from desk.decisions d join desk.events e on e.id = d.event_id where d.event_id = ${eventId} and d.decided_at <= ${now} order by d.decided_at desc, d.id desc limit 1`;
   if (!d) return null;
   // One document per independent origin, its best source and newest revision. Later posts never displace earlier ones, so repeats are not new evidence.
-  const rows = await sql<{ id: string; title: string; excerpt: string; tier: Tier; stage: Stage }[]>`
+  const rows = await cached<{ id: string; title: string; excerpt: string; tier: Tier; stage: Stage }[]>(
+    sql,
+    `brief:${eventId}`,
+    () => sql`
     with linked as (select x.id, x.origin_group_id, x.title, x.excerpt, o.tier, k.stage, x.available_at, case o.tier when 'primary' then 0 when 'accountable' then 1 when 'owner' then 2 else 3 end rank
       from desk.claims k join desk.documents x on x.id = k.document_id join desk.sources o on o.id = x.source_id
       where k.event_id = ${eventId} and x.deleted_at is null and x.available_at <= ${now} and o.tier <> 'aggregate'
@@ -43,7 +46,8 @@ export async function brief(sql: Db, eventId: string, now: Date): Promise<Brief 
         and not exists (select 1 from desk.document_issuers m where m.document_id = x.id and m.issuer_id = ${d.issuer_id} and m.status = 'rejected')),
     best as (select distinct on (origin_group_id) * from linked order by origin_group_id, rank, id),
     placed as (select *, row_number() over (partition by rank order by case when rank = 0 then -extract(epoch from available_at) else extract(epoch from available_at) end, id) n from best)
-    select id::text, title, excerpt, tier, stage from placed where n <= 3 order by rank, n`;
+    select id::text, title, excerpt, tier, stage from placed where n <= 3 order by rank, n`,
+  );
   if (!rows.length) return null;
   const reasons = d.blockers
       .filter((b) => !PASSING.has(b.code))

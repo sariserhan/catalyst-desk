@@ -43,13 +43,28 @@ export async function loadAliases(sql: Db | Tx): Promise<AliasRow[]> {
       sql`select a.issuer_id as "issuerId", a.kind, a.norm from desk.aliases a join desk.issuers s on s.id = a.issuer_id where a.valid_to is null and s.kind <> 'fund' order by a.id`,
   );
 }
+const hashOf = (d: DocumentInput) => sha(JSON.stringify([d.title, d.excerpt, d.url]));
 /** Single path for every provider, manual entry and the demo. Re-running it changes nothing. */
 export async function ingestDocuments(sql: Db, sourceId: string, docs: DocumentInput[], now: Date, aliases?: AliasRow[]): Promise<IngestResult> {
   const [source] = await sql<{ tier: Tier; retention_days: number | null }[]>`select tier, retention_days from desk.sources where id = ${sourceId}`;
   if (!source) throw new Error(`unknown source ${sourceId}`);
   const known = aliases ?? (await loadAliases(sql)),
     out: IngestResult = { added: 0, unchanged: 0, events: [] };
+  // Most of a feed was read before, so everything unchanged is recognised with one question.
+  const times = Map.groupBy(docs, (d) => d.externalId),
+    single = docs.filter((d) => !d.deleted && times.get(d.externalId)!.length === 1);
+  const fresh = new Set(
+      single.length
+        ? (
+            await sql<{ id: string }[]>`select x.id from unnest(${single.map((d) => d.externalId)}::text[], ${single.map(hashOf)}::text[]) x(id, hash)
+              where x.hash is distinct from (select content_hash from desk.documents where source_id = ${sourceId} and external_id = x.id order by revision desc limit 1)`
+          ).map((x) => x.id)
+        : [],
+    ),
+    skip = new Set(single.filter((d) => !fresh.has(d.externalId)));
+  out.unchanged = skip.size;
   for (const d of docs) {
+    if (skip.has(d)) continue;
     const r = await sql.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtext(${`${sourceId}|${d.externalId}`}))`;
       return ingestOne(tx, sourceId, source.tier, source.retention_days, d, now, known);
@@ -80,7 +95,7 @@ async function ingestOne(
       await tx`update desk.documents set title = '[removed at source]', excerpt = '', author = null, url = null, deleted_at = ${now} where source_id = ${sourceId} and external_id = ${d.externalId} and deleted_at is null`;
     return null;
   }
-  const hash = sha(JSON.stringify([d.title, d.excerpt, d.url]));
+  const hash = hashOf(d);
   if (prior?.content_hash === hash) return null;
   const text = `${d.title}. ${d.excerpt}`;
   const matches: Match[] = d.issuerIds
@@ -282,7 +297,7 @@ export async function recheckMatches(sql: Db, now: Date): Promise<{ dropped: num
 }
 /** Joins stored events that the arrival rules would now keep as one. The best supported one stays and is not marked as fresh, so an old story does not look new. */
 async function foldRepeats(tx: Tx, now: Date): Promise<number> {
-  const rows = await tx<
+  const stored = await cached<
       {
         id: string;
         issuer_id: string;
@@ -295,11 +310,17 @@ async function foldRepeats(tx: Tx, now: Date): Promise<number> {
         counterparty: string | null;
         party: string | null;
       }[]
-    >`
+    >(
+      tx,
+      "repeats",
+      () => tx`
       select e.id, e.issuer_id, s.name issuer, e.family, e.stage, e.counterparty, null party, e.first_detected_at at, jsonb_agg(jsonb_build_object('title', o.title, 'body', o.excerpt) order by c.id) told, bool_and(o.form_type = '4' and c.facts->>'insiderCode' is distinct from 'P') is true routine
       from desk.events e join desk.issuers s on s.id = e.issuer_id join desk.claims c on c.event_id = e.id join desk.documents o on o.id = c.document_id
       where e.family in ('regulatory','insider','merger') and e.stage in ('unverified','reported','confirmed') and e.first_detected_at > ${new Date(+now - 15 * 24 * HOUR)}
       group by e.id, s.name order by array_position(array['confirmed','reported','unverified'], e.stage), e.id`,
+    ),
+    // Folding adds to these, so the shared copy is left alone.
+    rows = stored.map((e) => ({ ...e, told: [...e.told] })),
     kept: (typeof rows)[number][] = [];
   let folded = 0;
   for (const e of rows) {

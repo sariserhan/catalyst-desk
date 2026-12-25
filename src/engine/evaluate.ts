@@ -3,8 +3,8 @@ import { decide, type Credit, type Facts } from "@/domain/decide";
 import { sha } from "@/domain/identity";
 import { buildPlan, type Plan } from "@/domain/plan";
 import { etDate } from "@/domain/time";
-import type { Db, Q } from "@/server/db";
-import { baselineFor, binaryInHold, view, type Snapshot } from "./market";
+import { cached, type Db, type Q } from "@/server/db";
+import { baselineFor, binariesInHold, view, type Snapshot } from "./market";
 
 export async function currentConfig(sql: Db, now: Date): Promise<{ id: string; params: Params }> {
   const [c] = await sql<{ id: string; params: unknown }[]>`select id, params from desk.configs order by id desc limit 1`;
@@ -40,22 +40,23 @@ interface EventRow {
   expires_at: Date | null;
   relation: string;
 }
+interface EvidenceRow {
+  event_id: string;
+  claim_id: string;
+  document_id: string;
+  origin: string;
+  stance: string;
+  independence: string;
+  tier: string;
+  stage: string;
+  facts: { materiality: Credit; materialityRule: string; surprise: Credit; surpriseRule: string; manipulation?: boolean };
+}
 /** Reads only claims and evidence that were available by the snapshot clock. */
-export async function eventFacts(sql: Q, e: EventRow, s: Snapshot) {
-  const rows = await sql<
-    {
-      claim_id: string;
-      document_id: string;
-      origin: string;
-      stance: string;
-      independence: string;
-      tier: string;
-      stage: string;
-      facts: { materiality: Credit; materialityRule: string; surprise: Credit; surpriseRule: string; manipulation?: boolean };
-    }[]
-  >`
-    select c.id claim_id, v.document_id, v.origin_group_id origin, v.stance, v.independence, o.tier, c.stage, c.facts from desk.claims c join desk.evidence v on v.claim_id = c.id join desk.documents d on d.id = v.document_id join desk.sources o on o.id = d.source_id
-    where c.event_id = ${e.id} and v.available_at <= ${s.now} and d.deleted_at is null and not exists (select 1 from desk.document_issuers x where x.document_id = d.id and x.issuer_id = ${e.issuer_id} and x.status = 'rejected') order by c.id`;
+const evidenceOf = (sql: Q, ids: string[], s: Snapshot) => sql<EvidenceRow[]>`
+    select c.event_id, c.id claim_id, v.document_id, v.origin_group_id origin, v.stance, v.independence, o.tier, c.stage, c.facts from desk.claims c join desk.evidence v on v.claim_id = c.id join desk.documents d on d.id = v.document_id join desk.sources o on o.id = d.source_id
+      join desk.events e on e.id = c.event_id
+    where c.event_id = any(${ids}::bigint[]) and v.available_at <= ${s.now} and d.deleted_at is null and not exists (select 1 from desk.document_issuers x where x.document_id = d.id and x.issuer_id = e.issuer_id and x.status = 'rejected') order by c.id, v.document_id, v.origin_group_id, v.stance`;
+function eventFacts(e: EventRow, rows: EvidenceRow[], s: Snapshot) {
   const support = rows.filter((r) => r.stance === "supports"),
     primary = support.filter((r) => r.tier === "primary" && r.stage === "confirmed"),
     best = primary.length ? primary : support;
@@ -101,6 +102,51 @@ export interface Evaluated {
   coverage: number;
   extension: number | null;
 }
+type EventInstrument = EventRow & { instrument_id: string };
+interface Loaded {
+  events: Map<string, EventInstrument>;
+  evidence: Map<string, EvidenceRow[]>;
+  adverse: Map<string, { id: string; title: string; last_material_at: Date }[]>;
+  binary: Map<string, string>;
+  previous: Map<string, { id: string; input_hash: string; decided_at: Date }>;
+  equity: { cash: number; equity: number };
+}
+/** Everything stored about these events in a few questions, whatever their number. A hosted database resends each answer only when it changed. */
+async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: string): Promise<Loaded> {
+  const name = (k: string) => `evaluate:${k}:${ids.length > 1 ? "all" : "one"}`;
+  const events = await cached<EventInstrument[]>(
+      sql,
+      name("events"),
+      () => sql`select distinct on (e.id) e.id, e.issuer_id, e.stage, e.direction, e.family, e.first_public_at, e.first_detected_at, e.last_material_at, e.milestone_at, e.expires_at, e.relation, i.id instrument_id
+        from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where e.id = any(${ids}::bigint[]) and e.first_detected_at <= ${s.now} order by e.id, (i.security_type = 'common') desc, i.symbol`,
+    ),
+    issuers = [...new Set(events.map((e) => e.issuer_id))];
+  const [evidence, adverse, binary, previous, equity] = await Promise.all([
+    cached<EvidenceRow[]>(sql, name("evidence"), () => evidenceOf(sql, ids, s)),
+    cached<{ id: string; issuer_id: string; title: string; last_material_at: Date }[]>(
+      sql,
+      name("adverse"),
+      () => sql`select id, issuer_id, title, last_material_at from desk.events where issuer_id = any(${issuers}) and direction = 'negative' and stage = 'confirmed' and relation = 'direct'
+        and first_detected_at <= ${s.now} and last_material_at <= ${s.now} order by last_material_at desc, id desc`,
+    ),
+    binariesInHold(sql, s, issuers, p),
+    cached<{ event_id: string; id: string; input_hash: string; decided_at: Date }[]>(
+      sql,
+      name("previous"),
+      () =>
+        sql`select x.id event_id, d.id, d.input_hash, d.decided_at from unnest(${ids}::bigint[]) x(id) cross join lateral (select id, input_hash, decided_at from desk.decisions where event_id = x.id order by decided_at desc, id desc limit 1) d order by x.id`,
+    ),
+    equityOf(sql, account, s),
+  ]);
+  return {
+    events: new Map(events.map((e) => [String(e.id), e])),
+    evidence: Map.groupBy(evidence, (r) => String(r.event_id)),
+    adverse: Map.groupBy(adverse, (r) => r.issuer_id),
+    binary,
+    previous: new Map(previous.map((r) => [String(r.event_id), r])),
+    equity,
+  };
+}
 export async function evaluateEvent(
   sql: Db,
   eventId: string | number,
@@ -108,19 +154,38 @@ export async function evaluateEvent(
   cfg: { id: string; params: Params },
   account = "owner",
 ): Promise<Evaluated | null> {
-  const [e] = await sql<
-    (EventRow & { instrument_id: string })[]
-  >`select e.*, i.id instrument_id from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where e.id = ${eventId} and e.first_detected_at <= ${s.now} order by (i.security_type = 'common') desc, i.symbol limit 1`;
+  return (await evaluateEvents(sql, [eventId], s, cfg, { account }))[0] ?? null;
+}
+export async function evaluateEvents(
+  sql: Db,
+  eventIds: (string | number)[],
+  s: Snapshot,
+  cfg: { id: string; params: Params },
+  o: { account?: string; deadline?: number } = {},
+): Promise<Evaluated[]> {
+  const ids = [...new Set(eventIds.map(String))],
+    out: Evaluated[] = [];
+  if (!ids.length) return out;
+  const known = await load(sql, ids, s, cfg.params, o.account ?? "owner");
+  for (const id of ids) {
+    if (o.deadline && Date.now() > o.deadline) break;
+    const r = await evaluateOne(sql, id, s, cfg, known);
+    if (r) out.push(r);
+  }
+  return out;
+}
+async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: string; params: Params }, known: Loaded): Promise<Evaluated | null> {
+  const e = known.events.get(eventId);
   const m = e && s.items.get(e.instrument_id);
   if (!e || !m) return null;
   const p = cfg.params,
-    [ev, base, binary, eq, adverse] = await Promise.all([
-      eventFacts(sql, e, s),
-      baselineFor(sql, s, m.instrument.id, e.first_public_at),
-      binaryInHold(sql, s, e.issuer_id, p),
-      equityOf(sql, account, s),
-      e.direction === "negative" ? null : adverseNews(sql, e.issuer_id, e.id, new Date(+e.first_detected_at - 3 * 86_400_000), s.now),
-    ]);
+    ev = eventFacts(e, known.evidence.get(eventId) ?? [], s),
+    base = await baselineFor(sql, s, m.instrument.id, e.first_public_at),
+    binary = known.binary.get(e.issuer_id) ?? null,
+    eq = known.equity,
+    since = new Date(+e.first_detected_at - 3 * 86_400_000),
+    adverse =
+      e.direction === "negative" ? null : (known.adverse.get(e.issuer_id)?.find((a) => String(a.id) !== eventId && a.last_material_at > since)?.title ?? null);
   const v = view(s, m, { baseline: base?.price ?? null, binary, manipulation: ev.manipulation });
   v.observationOnly = m.instrument.sector === "Healthcare" && e.family === "regulatory";
   const ask = m.quote?.ask ?? null,
@@ -157,9 +222,7 @@ export async function evaluateEvent(
       coverage: Math.min(d.catalystCoverage, d.opportunityCoverage),
       extension: v.extension,
     };
-  const [prev] = await sql<
-    { id: string; input_hash: string; decided_at: Date }[]
-  >`select id, input_hash, decided_at from desk.decisions where event_id = ${e.id} order by decided_at desc, id desc limit 1`;
+  const prev = known.previous.get(eventId);
   if (
     prev &&
     prev.input_hash === shape &&

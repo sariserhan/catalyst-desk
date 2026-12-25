@@ -1,6 +1,7 @@
 import { subscribe } from "node:diagnostics_channel";
 import type { Socket } from "node:net";
 import postgres from "postgres";
+import { authorityFor } from "./ca";
 import { env } from "./env";
 
 export type Db = postgres.Sql;
@@ -47,6 +48,7 @@ export async function recordTransfer(sql: Db, now: Date) {
 export function connect(url: string, max = 8, regenerable = false): Db {
   const u = new URL(url);
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+  const ca = authorityFor(u.hostname);
   remote ||= !local;
   meter().ports.add(Number(u.port || 5432));
   return postgres(url, {
@@ -54,7 +56,7 @@ export function connect(url: string, max = 8, regenerable = false): Db {
     idle_timeout: 20,
     connect_timeout: 10,
     prepare: u.port !== "6543", // transaction poolers cannot hold named statements
-    ssl: local ? false : { rejectUnauthorized: true },
+    ssl: local ? false : { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
     connection: { search_path: "desk", TimeZone: "UTC", ...(regenerable ? { synchronous_commit: "off" } : {}) },
     onnotice: () => {},
   });
@@ -65,7 +67,7 @@ export function db(): Db {
   if (!holder.__catalystDb) {
     const e = env();
     if (!e.DATABASE_URL) throw new Error("DATABASE_URL is not configured");
-    holder.__catalystDb = connect(e.DATABASE_URL, e.RUNNER_MODE === "vercel" ? 2 : 8, e.APP_MODE === "demo");
+    holder.__catalystDb = connect(e.DATABASE_URL, process.env.VERCEL || e.RUNNER_MODE === "vercel" ? 2 : 8, e.APP_MODE === "demo");
   }
   return holder.__catalystDb;
 }
@@ -100,6 +102,8 @@ export async function cached<T extends readonly object[]>(
     hit = kept.get(name);
   if (hit?.mark === r!.mark) return hit.rows as T;
   const rows = (await query()) as unknown as T;
+  kept.delete(name);
   kept.set(name, { mark: r!.mark, rows });
+  if (kept.size > 200) kept.delete(kept.keys().next().value!);
   return rows;
 }

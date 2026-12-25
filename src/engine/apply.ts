@@ -41,8 +41,16 @@ export async function ensureSessions(sql: Db, now: Date) {
   const rows = sessionsBetween(addDays(etDate(now), -260), addDays(etDate(now), 60));
   await sql`insert into desk.sessions ${sql(rows.map((s) => ({ session_date: s.date, open_at: s.openAt, close_at: s.closeAt, early_close: s.earlyClose, source: "rules" })))} on conflict do nothing`;
 }
-export async function instrumentIds(sql: Db): Promise<Map<string, string>> {
-  return new Map((await sql<{ symbol: string; id: string }[]>`select symbol, id from desk.instruments where valid_to is null`).map((r) => [r.symbol, r.id]));
+/** Asks only for the symbols in hand. The full list is about 13,000 names, which is a lot to fetch from a hosted database each time. */
+export async function instrumentIds(sql: Db, symbols: Iterable<string>): Promise<Map<string, string>> {
+  const wanted = [...new Set(symbols)];
+  if (!wanted.length) return new Map();
+  return new Map(
+    (await sql<{ symbol: string; id: string }[]>`select symbol, id from desk.instruments where valid_to is null and symbol = any(${wanted})`).map((r) => [
+      r.symbol,
+      r.id,
+    ]),
+  );
 }
 export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]> {
   if (b.directory?.length) await applyDirectory(sql, b.directory, now);
@@ -75,8 +83,10 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
   if (b.sessions?.length)
     await sql`insert into desk.sessions ${sql(b.sessions.map((s) => ({ session_date: s.date, open_at: s.openAt, close_at: s.closeAt, early_close: minutes(s.openAt, s.closeAt) < 390, source: "exchange" })))}
     on conflict (session_date) do update set open_at = excluded.open_at, close_at = excluded.close_at, early_close = excluded.early_close, source = excluded.source`;
-  const ids =
-    b.bars?.length || b.actions?.length || b.quotes?.length || b.halts?.length || b.attention?.length ? await instrumentIds(sql) : new Map<string, string>();
+  const ids = await instrumentIds(
+    sql,
+    [b.bars, b.actions, b.quotes, b.halts, b.attention].flatMap((rows) => (rows ?? []).map((r) => r.symbol)),
+  );
   if (b.bars?.length) await applyBars(sql, b.bars, ids, now);
   // A split with a usable ratio is applied when prices are read. Anything else stays unresolved and blocks the stock.
   const actions = (b.actions ?? []).flatMap((a) =>

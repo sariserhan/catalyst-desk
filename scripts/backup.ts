@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, statSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { authorityFor } from "../src/server/ca";
 import { loadEnvFiles } from "../src/server/env";
 import { composeArgs } from "./lib";
 
@@ -22,7 +23,12 @@ export async function backup(dir = "backups"): Promise<string> {
       })
     : spawn("pg_dump", [...flags, "-h", u.hostname, "-p", u.port || "5432", "-U", decodeURIComponent(u.username), name], {
         stdio: ["ignore", "pipe", "inherit"],
-        env: { ...process.env, PGPASSWORD: decodeURIComponent(u.password), PGSSLMODE: bundled || u.hostname === "127.0.0.1" ? "prefer" : "verify-full" },
+        env: {
+          ...process.env,
+          PGPASSWORD: decodeURIComponent(u.password),
+          PGSSLMODE: u.hostname === "127.0.0.1" ? "prefer" : "verify-full",
+          ...(authorityFor(u.hostname) ? { PGSSLROOTCERT: "deploy/supabase-ca.crt" } : {}),
+        },
       });
   const exit = new Promise<number>((r) => child.on("error", () => r(127)).on("exit", (c) => r(c ?? 1)));
   await pipeline(child.stdout, createWriteStream(`${file}.partial`, { mode: 0o600 }));

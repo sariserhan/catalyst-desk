@@ -1,6 +1,6 @@
 import { addTradingMinutes, etDate, nthSession } from "@/domain/time";
 import { splitFactor } from "@/domain/splits";
-import type { Db } from "@/server/db";
+import { cached, type Db } from "@/server/db";
 import type { InstrumentMarket, Snapshot } from "./market";
 import { SECTOR_ETF } from "./apply";
 export const HORIZONS = ["1h", "s1", "s3", "s5", "s10"] as const;
@@ -11,7 +11,7 @@ export async function trackOutcomes(sql: Db, s: Snapshot) {
   await sql`insert into desk.outcomes (event_id, instrument_id, cohort, decided_at, decision_state, reject_reason, family, relation, source_tier, prior_close_move, config_id)
     select distinct on (d.event_id, d.config_id) d.event_id, d.instrument_id, 'config:' || d.config_id, d.decided_at, d.state, d.blockers->0->>'text', e.family, e.relation, (select o.tier from desk.claims c join desk.documents x on x.id = c.document_id join desk.sources o on o.id = x.source_id where c.event_id = e.id order by c.id limit 1), null, d.config_id
     from desk.decisions d join desk.events e on e.id = d.event_id where d.decided_at <= ${s.now} and not exists (select 1 from desk.outcomes o where o.event_id = d.event_id and o.policy is null and o.cohort = 'config:' || d.config_id) order by d.event_id, d.config_id, d.decided_at on conflict do nothing`;
-  const rows = await sql<
+  const rows = await cached<
     {
       id: string;
       instrument_id: string;
@@ -22,7 +22,12 @@ export async function trackOutcomes(sql: Db, s: Snapshot) {
       sector_anchor: string | null;
       horizons: Record<string, Mark>;
     }[]
-  >`select id, instrument_id, decided_at, anchor_at, anchor_price, spy_anchor, sector_anchor, horizons from desk.outcomes where status = 'tracking'`;
+  >(
+    sql,
+    "tracking",
+    () =>
+      sql`select id, instrument_id, decided_at, anchor_at, anchor_price, spy_anchor, sector_anchor, horizons from desk.outcomes where status = 'tracking' order by id`,
+  );
   const bench = (symbol: string | undefined) => [...s.items.values()].find((m) => m.instrument.symbol === symbol);
   for (const o of rows) {
     const m = s.items.get(o.instrument_id),

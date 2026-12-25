@@ -1,8 +1,8 @@
 import { discussionSpike } from "@/domain/attention";
 import { minutes, nthSession, etDate } from "@/domain/time";
 import type { Params } from "@/domain/config";
-import type { Db } from "@/server/db";
-import { evaluateEvent, type Evaluated } from "./evaluate";
+import { cached, type Db } from "@/server/db";
+import { evaluateEvents, type Evaluated } from "./evaluate";
 import { alert, processPositions } from "./journal";
 import { snapshot, type Snapshot } from "./market";
 import { markEquity, trackOutcomes } from "./outcomes";
@@ -12,9 +12,14 @@ import { refreshWatchlist } from "./watchlist";
 const HOUR = 3600_000;
 /** Rumors are rechecked at 2, 24 and 72 hours and lapse after three quiet sessions. */
 async function maintainEvents(sql: Db, s: Snapshot) {
-  const open = await sql<
+  const open = await cached<
     { id: string; stage: string; first_detected_at: Date; last_material_at: Date; milestone_at: Date | null; recheck_at: Date | null }[]
-  >`select id, stage, first_detected_at, last_material_at, milestone_at, recheck_at from desk.events where stage in ('unverified','reported') and first_detected_at <= ${s.now}`;
+  >(
+    sql,
+    "open-events",
+    () =>
+      sql`select id, stage, first_detected_at, last_material_at, milestone_at, recheck_at from desk.events where stage in ('unverified','reported') and first_detected_at <= ${s.now} order by id`,
+  );
   for (const e of open) {
     const end = nthSession(etDate(e.last_material_at), 3, s.sessions)?.closeAt;
     if (end && s.now >= end && !(e.milestone_at && e.milestone_at > s.now)) {
@@ -109,12 +114,13 @@ export async function runCycle(
   const events = await sql<
     { id: string }[]
   >`select id from desk.events where first_detected_at <= ${now} and stage <> 'superseded' and (last_material_at > ${new Date(+now - 10 * 86_400_000)} or milestone_at > ${now}) order by last_material_at desc limit 150`;
-  const evaluated: Evaluated[] = [];
-  for (const e of events) {
-    if (o.deadline && Date.now() > o.deadline) break;
-    const r = await evaluateEvent(sql, e.id, s, cfg);
-    if (r) evaluated.push(r);
-  }
+  const evaluated = await evaluateEvents(
+    sql,
+    events.map((e) => e.id),
+    s,
+    cfg,
+    { deadline: o.deadline },
+  );
   if (o.shadow) {
     await runShadow(sql, s, cfg, new Set(evaluated.filter((e) => e.state === "paper_candidate").map((e) => e.eventId)));
     await markEquity(sql, s);

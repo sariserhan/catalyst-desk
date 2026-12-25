@@ -146,7 +146,7 @@ export async function manualOpen(_: Result, f: FormData): Promise<Result> {
   if (!v.success) return { error: `Check ${v.error.issues.map((i) => i.path[0]).join(", ")}` };
   const at = etInstant(v.data.day, +v.data.time.slice(0, 2), +v.data.time.slice(3));
   if (at > now) return { error: "Entry time is in the future" };
-  const ins = (await instrumentIds(sql)).get(v.data.symbol.toUpperCase());
+  const ins = (await instrumentIds(sql, [v.data.symbol.toUpperCase()])).get(v.data.symbol.toUpperCase());
   if (!ins) return { error: "Unknown symbol" };
   try {
     await sql`insert into desk.positions (account_id, instrument_id, kind, status, plan, thesis, shares, entry_price, entry_at, created_at) values ('owner', ${ins}, 'manual', 'open', ${sql.json(v.data.stop ? { stop: v.data.stop } : {})}, ${v.data.thesis}, ${v.data.shares}, ${v.data.price}, ${at}, ${now})`;
@@ -360,7 +360,7 @@ export async function importCsv(_: Result, f: FormData): Promise<Result> {
       ...v.warnings.slice(0, 10),
     ].filter(Boolean);
   if (v.errors.length) return { error: "Nothing was imported", detail: v.errors };
-  const ids = await instrumentIds(sql),
+  const ids = await instrumentIds(sql, v.symbols),
     unknown = v.symbols.filter((s) => !ids.has(s));
   if (unknown.length) return { error: "Nothing was imported", detail: [`Unknown symbols: ${unknown.slice(0, 20).join(", ")}`] };
   if (text(f, "do") !== "import") return { ok: "Preview only. Nothing was stored.", detail: summary };
