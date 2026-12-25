@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 const ITEMS: [string, string, string][] = [
   ["/", "Today", "M3 11 12 4l9 7M5.5 9.5V20h13V9.5"],
   ["/talk", "Talk", "M4 5h16v11H10l-5 4v-4H4zM8 9h8M8 12h5"],
+  ["/trades", "Insiders", "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M3 20c0-4 2.5-6 6-6s6 2 6 6M16 4.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.7 3 5.5"],
   ["/search", "Search", "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M16 16l4.5 4.5"],
   ["/position", "Position", "M4 8h16v11H4zM9 8V5h6v3M4 13h16"],
   ["/results", "Results", "M4 20h16M7 17v-5M12 17V6M17 17V9"],

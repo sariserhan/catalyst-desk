@@ -10,6 +10,8 @@ test("an empty research desk is honest and usable without any key", async ({ pag
   await expect(page.getByText("Simulated data")).toHaveCount(0);
   await page.goto("/talk");
   await expect(page.getByText("Nothing has been counted yet")).toBeVisible();
+  await page.goto("/trades");
+  await expect(page.getByText("Nothing has been read yet")).toBeVisible();
   await page.goto("/results");
   await expect(page.getByText("Nothing has been measured yet.")).toBeVisible();
   await page.goto("/settings");

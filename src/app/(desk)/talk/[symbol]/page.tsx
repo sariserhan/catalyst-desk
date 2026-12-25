@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ago, dateTime } from "@/components/format";
 import { CountLines, Credit, driftText, MOOD, MoodBars, MoodKey, MoodTag, Reason, timesText, Where } from "@/components/talk";
+import { CongressList, Filings, InsiderList } from "@/components/trades";
 import { Out, Section, StageTag, Tag } from "@/components/ui";
 import { moodFrom, moodOf } from "@/domain/talk";
 import { ready } from "@/server/db";
@@ -69,7 +70,7 @@ export default async function StockTalk({ params }: { params: Promise<{ symbol: 
           <MoodTag mood={mood} />
           <p className="mt-2 text-sm text-soft">
             {driftText(r?.scores ?? null) ??
-              "Up to 29 stocks are read each trading day. This one gets its turn when it is talked about, watched or in the news."}
+              "Up to 22 stocks are read each trading day. This one gets its turn when it is talked about, watched or in the news."}
           </p>
         </Section>
         <Section title="Is there a real reason?">
@@ -153,6 +154,45 @@ export default async function StockTalk({ params }: { params: Promise<{ symbol: 
           </ul>
         </Section>
       ) : null}
+      <Section
+        title="Do insiders or members of Congress trade it?"
+        about="Buying with their own money says more than selling. Reports from Congress can be 45 days late. None of this changes a score."
+        aside={s.owners ? `Read ${dateTime(s.owners.at)}` : undefined}
+      >
+        {s.owners || s.filings.length ? (
+          <div className="grid grid-cols-1 gap-8 md:grid-cols-2">
+            <div className="min-w-0">
+              <h3 className="mb-1">People inside the company</h3>
+              {s.owners?.insiders.length ? (
+                <InsiderList list={s.owners.insiders} />
+              ) : (
+                <p className="text-sm text-soft">{s.owners ? "No trades reported in 90 days." : "Not read yet."}</p>
+              )}
+              {s.filings.length > 0 && (
+                <>
+                  <h3 className="mt-4 mb-1">Official forms this app read</h3>
+                  <Filings list={s.filings} />
+                </>
+              )}
+            </div>
+            <div className="min-w-0">
+              <h3 className="mb-1">Members of Congress</h3>
+              {s.owners?.congress.length ? (
+                <CongressList list={s.owners.congress} />
+              ) : (
+                <p className="text-sm text-soft">{s.owners ? "No trades reported in 180 days." : "Not read yet."}</p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm text-soft">
+            Not read yet. Two stocks get their turn each trading day: the ones you watch first, then the most talked about.{" "}
+            <Link className="link" href="/trades">
+              See the latest trades
+            </Link>
+          </p>
+        )}
+      </Section>
       <Section
         title="Read the posts yourself"
         about="Links to the newest posts and articles. They open on the original site. Anyone can write anything there, so treat them as claims, not facts."

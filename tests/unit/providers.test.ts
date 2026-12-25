@@ -15,7 +15,7 @@ import {
   parseQuotes,
   parseSam,
 } from "@/providers/keyed";
-import { marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
+import { boughtTogether, congress, insiderTotals, insiderTrades, marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
 import { talkOf } from "@/components/format";
 import { FEEDS, leads, parseDirectory, parseHalts, PUBLIC_ADAPTERS, securityType, sponsorOf, trialChange } from "@/providers/public";
 import type { Context } from "@/providers/types";
@@ -272,6 +272,92 @@ describe("documented shapes", () => {
     expect((await topStories(reply([story("Small", 1), story("Big", 4)]))).stories.map((s) => s.title)).toEqual(["Big", "Small"]);
     await expect(topStories(reply({ changed: true }))).rejects.toBeInstanceOf(ProviderError);
     for (const u of urls) expect(() => checkUrl(u)).not.toThrow();
+  });
+  it("insider and Congress replies keep real trades and drop what is not one", async () => {
+    const reply = (body: object) =>
+      ctx(async (u) => {
+        checkUrl(u);
+        return ok(JSON.stringify(body));
+      });
+    const person = {
+      politicianName: "Pat Example",
+      chamber: "HOUSE",
+      party: "Party A",
+      state: "ZZ",
+      ticker: "NVDA",
+      assetType: "Stock",
+      transactionDate: "2026-12-11",
+      disclosureDate: "2026-12-23",
+      amountMin: 1001,
+      amountMax: 15000,
+      owner: "",
+    };
+    const list = (
+      await congress(
+        reply({
+          isPreview: true,
+          data: [
+            { ...person, transactionType: "SALE" },
+            { ...person, transactionType: "PURCHASE", owner: "Spouse" },
+            { ...person, transactionType: "EXCHANGE" },
+            { ...person, transactionType: "PURCHASE", assetType: "Stock Option" },
+            { ...person, transactionType: "PURCHASE", ticker: null },
+          ],
+        }),
+      )
+    ).list;
+    expect(list).toHaveLength(2);
+    expect(list[0]).toEqual({
+      symbol: "NVDA",
+      who: "Pat Example",
+      seat: "House, Party A, ZZ",
+      owner: null,
+      side: "sell",
+      low: 1001,
+      high: 15000,
+      traded: "2026-12-11",
+      told: "2026-12-23",
+    });
+    expect(list[1]).toMatchObject({ side: "buy", owner: "Spouse" });
+    const trade = {
+      insiderName: "Robin",
+      insiderTitle: "CFO",
+      transactionDate: "2026-11-16",
+      filedDate: "2026-11-18",
+      sharesTransacted: 10,
+      pricePerShare: 5,
+      totalValue: 50.4,
+    };
+    const own = (
+      await insiderTrades(
+        reply({
+          data: [
+            { ...trade, transactionCode: "F", transactionType: "SELL" },
+            { ...trade, transactionCode: "S", rule10b51: true },
+          ],
+        }),
+        "ABBV",
+      )
+    ).list;
+    expect(own.map((x) => [x.act, x.planned, x.value])).toEqual([
+      ["tax", false, 50],
+      ["sell", true, 50],
+    ]);
+    const sum = {
+      ticker: "DAL",
+      insiderCount: 1,
+      tradeCount: 6,
+      totalValue: 308416549,
+      latestDate: "2026-12-18",
+      latestInsider: "FUND",
+      latestTitle: "10% Owner",
+    };
+    expect(await insiderTotals(reply({ data: { buys: [sum], sells: [] } }))).toMatchObject({ buys: [{ symbol: "DAL", runs: false, people: 1 }], sells: [] });
+    expect(
+      (await boughtTogether(reply({ data: [{ ticker: "MTDR", insiderCount: 9, totalValue: 1489158, firstBuyDate: "2026-12-01", lastBuyDate: "2026-12-18" }] })))
+        .list,
+    ).toEqual([{ symbol: "MTDR", people: 9, value: 1489158, first: "2026-12-01", last: "2026-12-18" }]);
+    await expect(congress(reply({ data: "changed" }))).rejects.toBeInstanceOf(ProviderError);
   });
   it("Adanos sends its own key only", async () => {
     const seen: Record<string, string>[] = [];

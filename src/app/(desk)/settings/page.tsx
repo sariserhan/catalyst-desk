@@ -113,7 +113,7 @@ export default async function Settings() {
         id: "sentisense",
         label: "SentiSense",
         needs: ["SENTISENSE_API_KEY"] as (keyof Env)[],
-        coverage: "Market mood, top stories, and how much 29 stocks a day are talked about on X, Reddit, YouTube and in the news",
+        coverage: "Market mood, top stories, how much 22 stocks a day are talked about on X, Reddit, YouTube and in the news, and insider and Congress trades",
         terms: "Free plan, personal research",
       },
       {

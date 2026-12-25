@@ -180,7 +180,7 @@ export const MoodKey = () => (
 );
 export const Credit = () => (
   <p className="text-xs text-soft">
-    Mood, mentions and stories by{" "}
+    Mood, mentions, stories, insider and Congress trades by{" "}
     <a className="link" href="https://sentisense.ai" target="_blank" rel="noopener noreferrer">
       SentiSense
     </a>

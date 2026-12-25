@@ -4,7 +4,7 @@ import { etInstant } from "@/domain/time";
 import type { Fetcher } from "@/providers/http";
 import { lookupsLeft } from "@/runner/quota";
 import { tick } from "@/runner/tick";
-import { talkPage, talkStock } from "@/server/talk";
+import { talkPage, talkStock, tradesPage } from "@/server/talk";
 import type { Db } from "@/server/db";
 import { envSchema } from "@/server/env";
 import { testDatabase } from "./db";
@@ -18,32 +18,51 @@ const fake: Fetcher = async (url) => {
   asked.push(url);
   const at = Math.floor(+NOW / 1000),
     body = JSON.stringify(
-      url.includes("market-mood")
-        ? { market: { currentScore: 61.2, phase: "Optimism", weeklyChange: 4, history: [{ date: "2026-12-21", score: 57 }] }, sectors: {} }
-        : url.includes("/stories")
-          ? [{ cluster: { title: "TKA is everywhere", clusterSize: 3, averageSentiment: 0.4 }, tickers: ["TKA"], impactScore: 3, brokeAt: at }]
-          : url.includes("sentiment-movers")
-            ? broken
-              ? { changed: true }
-              : {
-                  data: {
-                    rows: [
-                      {
-                        rowId: "TKB",
-                        metrics: [
-                          ["SentiSense Score (30d avg)", 5],
-                          ["7-day Score vs its 30-day average", 20],
-                          ["Mentions (7d)", 90],
-                        ].map(([label, value]) => ({ label, value })),
-                      },
-                    ],
-                  },
-                }
-            : url.includes("/documents/ticker/")
-              ? { documents: [{ url: "https://x.com/a/1", source: "X", published: at, sentiment: [] }] }
-              : url.includes("sentisense")
-                ? { data: { asOf: "2026-12-22", direction: "Neutral", mentions: 40, mentionsAvg30d: 8, bySource: [], scoreSparkline: [1, 2] } }
-                : { ticker: url.split("/").at(-1), mentions: 3 },
+      url.includes("/politicians/")
+        ? {
+            data: [
+              {
+                politicianName: "Pat",
+                ticker: "TKA",
+                assetType: "Stock",
+                transactionType: "PURCHASE",
+                transactionDate: "2026-12-01",
+                disclosureDate: "2026-12-20",
+              },
+            ],
+          }
+        : url.includes("/insider/trades/")
+          ? { data: [{ insiderName: "Robin", transactionCode: "P", transactionDate: "2026-12-18", filedDate: "2026-12-20", sharesTransacted: 5 }] }
+          : url.includes("/insider/cluster-buys")
+            ? { data: [{ ticker: "TKA", insiderCount: 4, totalValue: 9, firstBuyDate: "2026-12-01", lastBuyDate: "2026-12-18" }] }
+            : url.includes("/insider/activity")
+              ? { data: { buys: [], sells: [] } }
+              : url.includes("market-mood")
+                ? { market: { currentScore: 61.2, phase: "Optimism", weeklyChange: 4, history: [{ date: "2026-12-21", score: 57 }] }, sectors: {} }
+                : url.includes("/stories")
+                  ? [{ cluster: { title: "TKA is everywhere", clusterSize: 3, averageSentiment: 0.4 }, tickers: ["TKA"], impactScore: 3, brokeAt: at }]
+                  : url.includes("sentiment-movers")
+                    ? broken
+                      ? { changed: true }
+                      : {
+                          data: {
+                            rows: [
+                              {
+                                rowId: "TKB",
+                                metrics: [
+                                  ["SentiSense Score (30d avg)", 5],
+                                  ["7-day Score vs its 30-day average", 20],
+                                  ["Mentions (7d)", 90],
+                                ].map(([label, value]) => ({ label, value })),
+                              },
+                            ],
+                          },
+                        }
+                    : url.includes("/documents/ticker/")
+                      ? { documents: [{ url: "https://x.com/a/1", source: "X", published: at, sentiment: [] }] }
+                      : url.includes("sentisense")
+                        ? { data: { asOf: "2026-12-22", direction: "Neutral", mentions: 40, mentionsAvg30d: 8, bySource: [], scoreSparkline: [1, 2] } }
+                        : { ticker: url.split("/").at(-1), mentions: 3 },
     );
   return { status: 200, body, bytes: body.length, headers: {}, notModified: false };
 };
@@ -55,7 +74,7 @@ const run = (now: Date, only: string[], keys = {}) =>
     fetch: fake,
     only,
   });
-const symbolsAsked = () => [...new Set(asked.filter((u) => !u.includes("/documents/")).flatMap((u) => /TK[A-L]/.exec(u)?.[0] ?? []))],
+const symbolsAsked = () => [...new Set(asked.filter((u) => !/\/(documents|insider|politicians)\//.test(u)).flatMap((u) => /TK[A-L]/.exec(u)?.[0] ?? []))],
   count = (part: string) => asked.filter((u) => u.includes(part)).length;
 beforeAll(async () => {
   ({ sql, drop } = await testDatabase());
@@ -95,7 +114,17 @@ it("asks SentiSense about unproven stories first, then pinned stocks, and never 
   for (let h = 2; h < 11; h++) await run(new Date(+NOW + h * 3600_000), ["sentisense"]);
   expect(symbolsAsked()).toHaveLength(12);
   expect([count("market-mood"), count("/stories"), count("sentiment-movers"), count("/documents/ticker/")]).toEqual([2, 4, 1, 4]);
-  expect(asked).toHaveLength(2 + 4 + 1 + 4 + 12);
+  // The market's insider and Congress lists once, and two stocks: the pinned one first.
+  expect(asked.filter((u) => /insider|politicians/.test(u)).map((u) => u.split("/v1/")[1]!.split("?")[0])).toEqual([
+    "insider/trades/TKK",
+    "politicians/filings/TKK",
+    "insider/activity",
+    "insider/cluster-buys",
+    "politicians/activity",
+    expect.stringMatching(/^insider\/trades\/TK[^K]$/),
+    expect.stringMatching(/^politicians\/filings\/TK[^K]$/),
+  ]);
+  expect(asked).toHaveLength(2 + 4 + 1 + 4 + 12 + 7);
   expect(await sql`select 1 from desk.attention where source_id = 'sentisense' and detail->>'usual' = '8'`).toHaveLength(12);
 });
 it("shows the loudest stocks beside what was proven, and never more than the clock allows", async () => {
@@ -110,6 +139,11 @@ it("shows the loudest stocks beside what was proven, and never more than the clo
   const one = (await talkStock(sql, now, "TKL"))!;
   expect(one.stories).toHaveLength(1);
   expect(await talkStock(sql, now, "NOPE")).toBeNull();
+  expect((await talkStock(sql, now, "TKK"))!.owners).toMatchObject({ insiders: [{ who: "Robin", act: "buy" }], congress: [{ who: "Pat", side: "buy" }] });
+  const trades = await tradesPage(sql, now);
+  expect(trades.together[0]).toMatchObject({ symbol: "TKA", people: 4 });
+  expect(trades.congress).toHaveLength(1);
+  expect(trades.company.get("TKA")!.story!.stage).toBe("confirmed");
   expect((await talkPage(sql, new Date(+NOW - 3600_000))).rows).toEqual({ loud: [], normal: [] });
 });
 it("leaves SentiSense alone at night, on holidays and without a key", async () => {

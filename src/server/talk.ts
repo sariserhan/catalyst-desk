@@ -1,5 +1,6 @@
 import { rank, type Talked } from "@/domain/talk";
-import type { MarketMood, TopStory } from "@/providers/sentisense";
+import type { CongressTrade } from "@/domain/trades";
+import type { InsiderTotal, InsiderTrade, MarketMood, Together, TopStory } from "@/providers/sentisense";
 import { cached, type Db } from "./db";
 export interface Story {
   id: string;
@@ -84,14 +85,28 @@ export interface TalkStock {
   links: { url: string; where: string; by: string | null; at: string; tone: string | null }[];
   linksAt: Date | null;
   stories: (Story & { at: Date })[];
+  owners: { at: Date; insiders: InsiderTrade[]; congress: CongressTrade[] } | null;
+  filings: Filing[];
 }
+export interface Filing {
+  symbol: string;
+  title: string;
+  url: string | null;
+  at: Date;
+}
+/** Insider forms this app read at the SEC itself. */
+const filings = (sql: Db, now: Date, only: ReturnType<Db>) => sql<
+  Filing[]
+>`select i.symbol, regexp_replace(x.title, '^Form 4: ', '') title, x.url, x.available_at at
+    from desk.documents x join desk.document_issuers m on m.document_id = x.id and m.status = 'linked' join lateral (${LISTED(sql, sql`m.issuer_id`)}) i on true
+    where x.form_type = '4' and x.deleted_at is null and x.available_at <= ${now} and x.available_at > ${new Date(+now - 60 * DAY)} and ${only} order by x.available_at desc, x.id desc limit 12`;
 export async function talkStock(sql: Db, now: Date, symbol: string): Promise<TalkStock | null> {
   const [c] = await sql<
     { issuer_id: string; symbol: string; name: string }[]
   >`select s.id issuer_id, i.symbol, s.name from desk.instruments i join desk.issuers s on s.id = i.issuer_id
     where i.symbol = ${symbol} and i.valid_to is null and i.security_type in ('common','adr') limit 1`;
   if (!c) return null;
-  const [rows, links, stories] = await Promise.all([
+  const [rows, links, stories, owners, papers] = await Promise.all([
       talk(sql, now),
       sql<
         { at: Date; links: TalkStock["links"] | null }[]
@@ -100,8 +115,62 @@ export async function talkStock(sql: Db, now: Date, symbol: string): Promise<Tal
         TalkStock["stories"]
       >`select e.id::text, e.title, e.stage, e.last_material_at at from desk.events e where e.issuer_id = ${c.issuer_id} and e.stage <> 'superseded' and e.first_detected_at <= ${now}
         and exists (select 1 from desk.decisions d where d.event_id = e.id and d.decided_at <= ${now}) order by e.stage = 'expired', e.last_material_at desc limit 8`,
+      sql<
+        { at: Date; insiders: InsiderTrade[]; congress: CongressTrade[] }[]
+      >`select at, detail->'insiders' insiders, detail->'congress' congress from desk.attention where source_id = 'sentisense:owners' and issuer_id = ${c.issuer_id} and at <= ${now} and at > ${new Date(+now - 60 * DAY)} order by at desc limit 1`,
+      filings(sql, now, sql`m.issuer_id = ${c.issuer_id}`),
     ]),
     { loud, normal } = rank(rows),
     mine = (r: TalkRow) => r.issuer_id === c.issuer_id;
-  return { ...c, row: [...loud, ...normal].find(mine) ?? rows.find(mine) ?? null, links: links[0]?.links ?? [], linksAt: links[0]?.at ?? null, stories };
+  return {
+    ...c,
+    row: [...loud, ...normal].find(mine) ?? rows.find(mine) ?? null,
+    links: links[0]?.links ?? [],
+    linksAt: links[0]?.at ?? null,
+    stories,
+    owners: owners[0] ?? null,
+    filings: papers,
+  };
+}
+
+export interface TradesPage {
+  buys: InsiderTotal[];
+  sells: InsiderTotal[];
+  together: Together[];
+  congress: CongressTrade[];
+  /** When the newest of the lists was read. */
+  at: Date | null;
+  filings: Filing[];
+  company: Map<string, { name: string; story: Story | null }>;
+}
+export async function tradesPage(sql: Db, now: Date): Promise<TradesPage> {
+  const [kept, papers] = await Promise.all([
+      cached<{ key: string; value: unknown; updated_at: Date }[]>(
+        sql,
+        "trades",
+        () =>
+          sql`select key, value, updated_at from desk.settings where key like 'trades:%' and updated_at <= ${now} and updated_at > ${new Date(+now - 10 * DAY)} order by key`,
+      ),
+      filings(sql, now, sql`x.title like '%open-market purchase'`),
+    ]),
+    get = <T>(k: string, none: T) => (kept.find((x) => x.key === `trades:${k}`)?.value as T | undefined) ?? none,
+    { buys, sells } = get<{ buys: InsiderTotal[]; sells: InsiderTotal[] }>("insiders", { buys: [], sells: [] }),
+    together = get<Together[]>("together", []),
+    congress = get<CongressTrade[]>("congress", []),
+    symbols = [...new Set([...buys, ...sells, ...together, ...congress].map((x) => x.symbol))],
+    known = symbols.length
+      ? await sql<
+          { symbol: string; name: string; story: Story | null }[]
+        >`select i.symbol, c.name, e.story from desk.instruments i join desk.issuers c on c.id = i.issuer_id left join lateral (${STORY(sql, now, sql`c.id`)}) e on true
+          where i.valid_to is null and i.security_type in ('common','adr') and i.symbol = any(${symbols})`
+      : [];
+  return {
+    buys,
+    sells,
+    together,
+    congress,
+    at: kept.reduce<Date | null>((m, x) => (!m || x.updated_at > m ? x.updated_at : m), null),
+    filings: papers,
+    company: new Map(known.map((k) => [k.symbol, { name: k.name, story: k.story }])),
+  };
 }

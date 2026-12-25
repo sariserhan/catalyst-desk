@@ -54,11 +54,17 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   await expect(page).toHaveURL(/show=news/);
   await expect(top.first()).toContainText("ZALD");
   const loud = await top.first().getByRole("link").first().getAttribute("href");
+  await page.goto(loud!);
+  await expect(page.getByText("Kept back for tax")).toBeVisible();
+  await page.goto("/trades");
+  await expect(page.getByText("4 buyers")).toBeVisible();
+  await expect(page.getByText(/made public 20 days later/).first()).toBeVisible();
   for (const scheme of ["light", "dark"] as const)
     for (const [name, path] of [
       ["today", "/"],
       ["talk", "/talk"],
       ["talk-stock", loud!],
+      ["insiders", "/trades"],
       ["search", "/search"],
       ["event", event!],
       ["position", "/position"],

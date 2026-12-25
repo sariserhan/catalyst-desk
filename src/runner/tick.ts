@@ -15,7 +15,8 @@ import { liveSymbols } from "@/engine/watchlist";
 import { ProviderError, safeFetch, type Fetcher } from "@/providers/http";
 import { adanos, KEYED_ADAPTERS } from "@/providers/keyed";
 import { FEEDS, PUBLIC_ADAPTERS } from "@/providers/public";
-import { marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
+import { boughtTogether, congress, insiderTotals, insiderTrades, marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
+import { gather, type CongressTrade } from "@/domain/trades";
 import type { Adapter, Batch, Context, FeedRow, FocusRow } from "@/providers/types";
 import { cached, recordTransfer, type Db } from "@/server/db";
 import { rank } from "@/domain/talk";
@@ -68,6 +69,7 @@ export async function registerSources(sql: Db) {
       ["sentisense", "sentisense", "SentiSense", "aggregate", 90],
       ["sentisense:movers", "sentisense", "SentiSense mood changes", "aggregate", 90],
       ["sentisense:posts", "sentisense", "SentiSense post links", "aggregate", 30],
+      ["sentisense:owners", "sentisense", "SentiSense insider and Congress trades", "aggregate", 90],
     ].map(([id, connector, name, tier, days]) => ({
       id: id as string,
       connector: connector as string,
@@ -79,7 +81,7 @@ export async function registerSources(sql: Db) {
     })),
   ];
   await sql`insert into desk.sources ${sql(rows)} on conflict (id) do nothing`;
-  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "Market mood, top stories, and how much about 30 stocks a day are talked about" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
+  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "Market mood, top stories, and how much 22 stocks a day are talked about, insider and Congress trades" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
 }
 /** Backoff doubles from one minute to six hours, with jitter, and never undercuts Retry-After. */
 export function backoffS(failures: number, retryAfterS = 0, random = Math.random()): number {
@@ -133,9 +135,27 @@ export async function compact(sql: Db, now: Date, pressure: number) {
 /** Whose turn it is for a scarce lookup: unproven stories first, then what the owner pinned, then the newest news. */
 const URGENT = (sql: Db) =>
   sql`e.stage in ('unverified','reported','disputed') desc, exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.pinned) desc, e.last_material_at desc`;
-/** Weekday hours only, because the service updates four times each weekday. The cap is below the free plan's 1,000 a month. */
-/** 40 calls a weekday is at most 920 a month: 29 stocks, 4 lists of links to posts, 4 rounds of top stories, 2 of the market's mood and 1 of mood changes. */
-const TALK = { cap: 950, stocks: 29, links: 4, perPass: 3, fromHour: 8, toHour: 20, stories: [8, 11, 14, 17], mood: [8, 16], movers: [8] };
+/**
+ * Weekday hours only, because the service updates four times each weekday. The cap is below the free plan's 1,000 a month.
+ * 40 calls a weekday is at most 920 a month: 22 stocks, 4 lists of links to posts, 4 rounds of top stories, 2 of the market's mood, 1 of mood changes,
+ * 3 lists of insider and Congress trades, and those trades for 2 single stocks (2 calls each).
+ */
+const TALK = {
+  cap: 950,
+  stocks: 22,
+  links: 4,
+  owners: 2,
+  perPass: 3,
+  fromHour: 8,
+  toHour: 20,
+  stories: [8, 11, 14, 17],
+  mood: [8, 16],
+  movers: [8],
+  insiders: [9],
+  together: [9],
+  congress: [9],
+};
+type Listed = "stories" | "mood" | "movers" | "insiders" | "together" | "congress";
 async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {
   if (!o.env.SENTISENSE_API_KEY) return null;
   const [c] = await sql<
@@ -149,16 +169,29 @@ async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<str
   const asked = Object.fromEntries(Object.entries(c.cursor.asked ?? {}).filter(([, d]) => d === day)),
     names = Object.keys(asked),
     stocks = names.filter((n) => !n.startsWith("#")),
-    due = (what: "stories" | "mood" | "movers") => {
+    due = (what: Listed) => {
       const h = TALK[what].findLast((x) => x <= hour) ?? (o.force ? 0 : null);
       return h === null || asked[`#${what}:${h}`] ? [] : [{ what, key: `#${what}:${h}` }];
     },
-    lists = [...due("mood"), ...due("stories"), ...due("movers")],
+    lists = [...due("mood"), ...due("stories"), ...due("movers"), ...due("insiders"), ...due("together"), ...due("congress")],
     room = Math.min(TALK.perPass, TALK.stocks - stocks.length);
   const rows = await talk(sql, o.now),
     { loud } = rank(rows),
     linked = loud.find((r) => !asked[`#links:${r.symbol}`]),
     links = names.filter((n) => n.startsWith("#links:")).length < TALK.links && linked ? [linked.symbol] : [];
+  // Who trades a stock changes slowly, so each one is read once a week: pinned stocks first, then the loudest.
+  const recent = new Set(
+      (
+        await sql<
+          { symbol: string }[]
+        >`select i.symbol from desk.attention a join desk.instruments i on i.issuer_id = a.issuer_id and i.valid_to is null where a.source_id = 'sentisense:owners' and a.at > ${new Date(+o.now - 7 * 86_400_000)}`
+      ).map((r) => r.symbol),
+    ),
+    pinned = await sql<
+      { symbol: string }[]
+    >`select i.symbol from desk.watchlist w join desk.instruments i on i.id = w.instrument_id and i.valid_to is null where w.pinned order by w.added_at`,
+    owned = [...pinned, ...loud].map((r) => r.symbol).find((s) => !recent.has(s) && !asked[`#owners:${s}`]),
+    owners = names.filter((n) => n.startsWith("#owners:")).length < TALK.owners && owned ? [owned] : [];
   // Stories, stocks people suddenly talk about, and stocks whose mood swung take turns. Unproven stories and pinned stocks lead the first group.
   const stories =
       room > 0
@@ -178,10 +211,10 @@ async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<str
     picks = [...new Set(Array.from({ length: Math.max(0, room) }, (_, i) => [stories[i]?.symbol, rising[i]?.symbol, swung[i]?.symbol]).flat())]
       .filter((x): x is string => !!x)
       .slice(0, Math.max(0, room));
-  if (!picks.length && !lists.length && !links.length) return null;
+  if (!picks.length && !lists.length && !links.length && !owners.length) return null;
   return guarded(sql, "sentisense", 3_600, o, async () => {
     // Record the names first: a crash must not ask for them again.
-    for (const k of [...lists.map((l) => l.key), ...links.map((s) => `#links:${s}`), ...picks]) asked[k] = day;
+    for (const k of [...lists.map((l) => l.key), ...links.map((s) => `#links:${s}`), ...owners.map((s) => `#owners:${s}`), ...picks]) asked[k] = day;
     await sql`update desk.connectors set cursor = ${sql.json({ asked })} where id = 'sentisense'`;
     const total = { records: 0, bytes: 0 },
       notes: string[] = [];
@@ -209,13 +242,60 @@ async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<str
         total.bytes += r.bytes;
         await store(r.rows);
       },
+      insiders: async () => {
+        const r = await insiderTotals(ctx);
+        total.bytes += r.bytes;
+        await keep("trades:insiders", { buys: r.buys, sells: r.sells });
+      },
+      together: async () => {
+        const r = await boughtTogether(ctx);
+        total.bytes += r.bytes;
+        await keep("trades:together", r.list);
+      },
+      congress: async () => {
+        const r = await congress(ctx),
+          [old] = await sql<{ value: CongressTrade[] }[]>`select value from desk.settings where key = 'trades:congress'`;
+        total.bytes += r.bytes;
+        await keep("trades:congress", gather(old?.value ?? [], r.list, etDate(new Date(+o.now - 90 * 86_400_000))));
+      },
     };
+    // Two calls for one stock. The first waits here until the second is in, so a stock is never stored half read.
+    const half: { insiders?: Awaited<ReturnType<typeof insiderTrades>>["list"] } = {},
+      ownersOf = (symbol: string) => [
+        async () => {
+          const r = await insiderTrades(ctx, symbol);
+          total.bytes += r.bytes;
+          half.insiders = r.list;
+        },
+        async () => {
+          const r = await congress(ctx, symbol);
+          total.bytes += r.bytes;
+          if (half.insiders)
+            await store([
+              {
+                source: "sentisense:owners",
+                symbol,
+                mentions: null,
+                rank: null,
+                upvotes: null,
+                priorMentions: null,
+                priorRank: null,
+                detail: { insiders: half.insiders, congress: r.list },
+              },
+            ]);
+        },
+      ];
     const one = async (get: typeof sentisense, symbol: string) => {
       const r = await get(ctx, symbol);
       total.bytes += r.bytes;
       await store(r.row ? [r.row] : []);
     };
-    for (const work of [...lists.map((l) => read[l.what]), ...picks.map((s) => () => one(sentisense, s)), ...links.map((s) => () => one(posts, s))]) {
+    for (const work of [
+      ...lists.map((l) => read[l.what]),
+      ...picks.map((s) => () => one(sentisense, s)),
+      ...links.map((s) => () => one(posts, s)),
+      ...owners.flatMap(ownersOf),
+    ]) {
       const r = await reserve(sql, { provider: "sentisense", cap: TALK.cap, cost: 1, purpose: "scan", now: o.now });
       if (!r) {
         notes.push("the free allowance is used up");

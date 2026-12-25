@@ -7,6 +7,7 @@ const WORDS: [string, string][] = [
   ["Stock, share", "A small piece of a company. Its price moves whenever people buy and sell it."],
   ["Ticker", "The short code for a stock, such as AAPL for Apple."],
   ["Catalyst", "News that could move a price: a big contract, a drug approval, a takeover, results better or worse than expected."],
+  ["Insider", "Somebody who runs a company or owns at least a tenth of it. They must report every trade in its shares within two working days."],
   ["Mood", "Whether posts and articles sound hopeful or worried about a stock. It says how people feel, not what the price will do."],
   ["Bid and ask", "The ask is what you pay to buy right now. The bid is what you get if you sell right now. The gap between them is a hidden cost."],
   ["Open and close", "The first and last price of a trading day. US markets open 9:30 AM and close 4:00 PM Eastern time."],

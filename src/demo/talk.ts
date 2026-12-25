@@ -1,4 +1,6 @@
 import { etDate } from "@/domain/time";
+import type { CongressTrade } from "@/domain/trades";
+import type { InsiderTotal } from "@/providers/sentisense";
 import type { Db } from "@/server/db";
 import { companies, rng, SEED, sessions } from "./market";
 /** Invented talk for one simulated day. The first companies have stories; 25 and 26 are loud for no known reason. */
@@ -64,7 +66,45 @@ export async function demoTalk(sql: Db, at: Date) {
         ]
       : []),
   ]);
-  await sql`insert into desk.sources (id, connector, name, tier) values ('ape:all-stocks', 'sim', 'Reddit counts (simulated)', 'aggregate'), ('sentisense', 'sim', 'Talk (simulated)', 'aggregate'), ('sentisense:movers', 'sim', 'Mood changes (simulated)', 'aggregate'), ('sentisense:posts', 'sim', 'Post links (simulated)', 'aggregate') on conflict do nothing`;
+  const ago = (n: number) => etDate(new Date(+at - n * 86_400_000)),
+    member = (i: number, side: "buy" | "sell", n: number): CongressTrade => ({
+      symbol: companies[i]!.symbol,
+      who: ["Pat Example", "Sam Sample"][n % 2]!,
+      seat: ["House, Party A, ZZ", "Senate, Party B, ZZ"][n % 2]!,
+      owner: n % 3 ? null : "Spouse",
+      side,
+      low: 1001,
+      high: 15000,
+      traded: ago(n + 20),
+      told: ago(n),
+    }),
+    total = (i: number, value: number, people: number, runs: boolean): InsiderTotal => ({
+      symbol: companies[i]!.symbol,
+      people,
+      trades: people + 1,
+      value,
+      last: ago(3),
+      who: runs ? "Robin Placeholder" : "Example Partners LP",
+      title: runs ? "Chief Financial Officer" : "10% Owner",
+      runs,
+    });
+  rows.push(
+    row("sentisense:owners", companies[0]!.symbol, null, null, {
+      insiders: (["buy", "tax", "sell"] as const).map((act, k) => ({
+        who: "Robin Placeholder",
+        title: "Chief Financial Officer",
+        act,
+        shares: 4000 - k * 900,
+        price: 100,
+        value: (4000 - k * 900) * 100,
+        planned: act === "sell",
+        on: ago(4 + k),
+        told: ago(2 + k),
+      })),
+      congress: [member(0, "buy", 3)],
+    }),
+  );
+  await sql`insert into desk.sources (id, connector, name, tier) values ('sentisense:owners', 'sim', 'Insider trades (simulated)', 'aggregate'), ('ape:all-stocks', 'sim', 'Reddit counts (simulated)', 'aggregate'), ('sentisense', 'sim', 'Talk (simulated)', 'aggregate'), ('sentisense:movers', 'sim', 'Mood changes (simulated)', 'aggregate'), ('sentisense:posts', 'sim', 'Post links (simulated)', 'aggregate') on conflict do nothing`;
   await sql`insert into desk.attention (source_id, issuer_id, at, mentions, prior_mentions, detail) select x.source_id, i.issuer_id, ${at}, x.mentions, x.prior, x.detail
     from jsonb_to_recordset(${sql.json(rows as never)}) as x(source_id text, symbol text, mentions int, prior int, detail jsonb) join desk.instruments i on i.symbol = x.symbol and i.valid_to is null on conflict do nothing`;
   const wave = (k: number) => Math.round(52 + Math.sin(k / 5) * 22 + (rng(SEED + k)() - 0.5) * 10),
@@ -87,6 +127,12 @@ export async function demoTalk(sql: Db, at: Date) {
         at: new Date(+at - (k + 1) * 3_600_000).toISOString(),
       })),
     };
-  for (const [key, value] of Object.entries({ "talk:mood": mood, "talk:stories": stories }))
+  for (const [key, value] of Object.entries({
+    "talk:mood": mood,
+    "talk:stories": stories,
+    "trades:insiders": { buys: [total(26, 4.2e6, 1, false), total(0, 6.1e5, 2, true)], sells: [total(3, 2.4e7, 3, true)] },
+    "trades:together": [{ symbol: companies[0]!.symbol, people: 4, value: 6.1e5, first: ago(12), last: ago(3) }],
+    "trades:congress": [member(0, "buy", 3), member(25, "sell", 4), member(2, "sell", 6)],
+  }))
     await sql`insert into desk.settings values (${key}, ${sql.json(value as never)}, ${at}) on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`;
 }
