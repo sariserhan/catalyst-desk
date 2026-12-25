@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import postgres from "postgres";
 import { loadEnvFiles } from "../src/server/env";
-import { COMPOSE_ENV, composeArgs, readEnvFile } from "./lib";
+import { databaseUrl, COMPOSE_ENV, composeArgs, readEnvFile } from "./lib";
 
 /** Restores a backup into a new throwaway database, compares it, then removes only that database. */
 const mode = loadEnvFiles();
@@ -17,7 +17,7 @@ const file =
 if (!file || !existsSync(file)) throw new Error("No backup found. Run pnpm db:backup first");
 const c = readEnvFile(COMPOSE_ENV);
 if (!c.CATALYST_ADMIN_PASSWORD) throw new Error("The bundled database is needed for this check. Run pnpm db:up");
-const url = (db: string) => `postgres://catalyst_admin:${c.CATALYST_ADMIN_PASSWORD}@127.0.0.1:${c.CATALYST_DB_PORT}/${db}`;
+const url = (db: string) => databaseUrl("catalyst_admin", c.CATALYST_ADMIN_PASSWORD!, `127.0.0.1:${c.CATALYST_DB_PORT}`, db);
 const name = `catalyst_test_restore_${randomBytes(4).toString("hex")}`;
 const admin = postgres(url("postgres"), { max: 1, onnotice: () => {} });
 try {

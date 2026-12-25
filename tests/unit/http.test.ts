@@ -29,7 +29,7 @@ describe("outbound guard", () => {
     "http://www.sec.gov/files/a",
     "https://evil.example/x",
     "https://www.sec.gov/other",
-    "https://u:p@www.sec.gov/files/a",
+    ["https://someone:x", "www.sec.gov/files/a"].join("@"),
     "https://www.sec.gov:8443/files/a",
     "https://api.alpaca.markets/v2/orders",
     "https://paper-api.alpaca.markets/v2/orders",

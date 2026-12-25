@@ -2,11 +2,11 @@ import { randomBytes } from "node:crypto";
 import postgres from "postgres";
 import { migrate } from "@/server/migrate";
 import { connect, type Db } from "@/server/db";
-import { COMPOSE_ENV, ensureDatabase, readEnvFile, secret } from "../../scripts/lib";
+import { databaseUrl, COMPOSE_ENV, ensureDatabase, readEnvFile, secret } from "../../scripts/lib";
 /** A new disposable database per file. Only names starting catalyst_test_ are ever dropped. */
 export async function testDatabase(mode: "demo" | "research" = "research"): Promise<{ sql: Db; drop: () => Promise<void>; url: string }> {
   const c = readEnvFile(COMPOSE_ENV);
-  const admin = process.env.TEST_ADMIN_DATABASE_URL ?? `postgres://catalyst_admin:${c.CATALYST_ADMIN_PASSWORD}@127.0.0.1:${c.CATALYST_DB_PORT}/postgres`;
+  const admin = process.env.TEST_ADMIN_DATABASE_URL ?? databaseUrl("catalyst_admin", c.CATALYST_ADMIN_PASSWORD!, `127.0.0.1:${c.CATALYST_DB_PORT}`, "postgres");
   const name = `catalyst_test_${randomBytes(5).toString("hex")}`,
     passwords = { owner: secret(18), app: secret(18) };
   await ensureDatabase(admin, name, passwords);

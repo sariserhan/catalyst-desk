@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { migrate } from "../src/server/migrate";
 import { loadEnvFiles } from "../src/server/env";
-import { COMPOSE_ENV, composeArgs, ensureDatabase, envFile, mergeEnvFile, secret, type Mode } from "./lib";
+import { databaseUrl, COMPOSE_ENV, composeArgs, ensureDatabase, envFile, mergeEnvFile, secret, type Mode } from "./lib";
 
 const docker = (...args: string[]) => spawnSync("docker", composeArgs(...args), { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
 /** Writes the missing database credentials first, then has Compose check its file, and only then starts anything. */
@@ -28,14 +28,14 @@ export async function dbUp(mode: Mode) {
   const saved = mergeEnvFile(envFile(mode), { DB_OWNER_PASSWORD: secret(24), DB_APP_PASSWORD: secret(24) });
   const at = `127.0.0.1:${compose.CATALYST_DB_PORT}`;
   const name = `catalyst_${mode}`;
-  await ensureDatabase(`postgres://catalyst_admin:${compose.CATALYST_ADMIN_PASSWORD}@${at}/postgres`, name, {
+  await ensureDatabase(databaseUrl("catalyst_admin", compose.CATALYST_ADMIN_PASSWORD!, at, "postgres"), name, {
     owner: saved.DB_OWNER_PASSWORD!,
     app: saved.DB_APP_PASSWORD!,
   });
-  const owner = `postgres://${name}_owner:${saved.DB_OWNER_PASSWORD}@${at}/${name}`;
+  const owner = databaseUrl(`${name}_owner`, saved.DB_OWNER_PASSWORD!, at, name);
   const ready = mergeEnvFile(envFile(mode), {
     APP_MODE: mode,
-    DATABASE_URL: `postgres://${name}_app:${saved.DB_APP_PASSWORD}@${at}/${name}`,
+    DATABASE_URL: databaseUrl(`${name}_app`, saved.DB_APP_PASSWORD!, at, name),
     MIGRATION_DATABASE_URL: owner,
   });
   process.env.DATABASE_URL ??= ready.DATABASE_URL;

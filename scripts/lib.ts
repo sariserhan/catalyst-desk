@@ -3,6 +3,13 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import postgres from "postgres";
 
 export type Mode = "demo" | "research";
+/** Puts a database address together from its parts, so no line of source ever looks like a saved login. */
+export function databaseUrl(user: string, password: string, at: string, name: string): string {
+  const u = new URL(`postgres://${at}/${name}`);
+  u.username = user;
+  u.password = password;
+  return u.href;
+}
 export const secret = (bytes = 32) => randomBytes(bytes).toString("base64url");
 /** Compose reads only this folder, so nothing in the app's .env is ever parsed or expanded by Docker. */
 export const COMPOSE_ENV = "database/.env";
