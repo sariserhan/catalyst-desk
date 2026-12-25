@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Lines, type Series } from "@/components/charts";
 import { dateTime, pct, STATE, TIER, usd, words } from "@/components/format";
 import { ActionForm } from "@/components/client";
-import { Section } from "@/components/ui";
+import { Guide, Section } from "@/components/ui";
 import { judge, TEST_SESSIONS } from "@/domain/trial";
 import { openTest } from "@/server/actions";
 import { loadTrials } from "@/server/trials";
@@ -142,6 +142,10 @@ export default async function Results({ searchParams }: { searchParams: Promise<
     <div className="space-y-8">
       <div>
         <h1>Results</h1>
+        <p className="mt-1 max-w-prose">
+          Does any of this work? The app quietly practises with pretend money, using four different methods, so you can see which one does better before
+          trusting it.
+        </p>
         <p className="mt-1 max-w-prose text-soft">
           {mode === "demo"
             ? "Simulated prior period. These numbers come from generated prices and say nothing about real markets."
@@ -196,8 +200,25 @@ export default async function Results({ searchParams }: { searchParams: Promise<
         <p>Nothing has been measured yet. Results build up on their own once live prices are connected, even if you never open a trade.</p>
       ) : (
         <>
-          <Section title="Four policies compared" aside={`Same universe, sizing and clock${dates}`}>
-            <div className="scroll" tabIndex={0}>
+          <Section
+            title="Four policies compared"
+            about="Four ways of choosing stocks, each starting with a pretend $10,000. If the combined rules do not beat the simple ones, the extra work is not worth it."
+            aside={`Same universe, sizing and clock${dates}`}
+          >
+            <Guide
+              items={[
+                ["Net result", "Total pretend profit or loss after costs."],
+                ["Average trade", "What one trade made or lost on average. Above zero is what you want."],
+                ["Likely range", "Where the true average probably lies. If it includes zero, the result could be pure luck."],
+                ["Win rate", "Trades that made money. A high number means nothing if the losses are much bigger than the wins."],
+                ["Worst drawdown", "The deepest fall from a high point. Ask yourself if you could have sat through it."],
+                ["Turnover", "How many times the money was traded. More trading means more costs."],
+                ["Entry delay", "How long after the news the trade began."],
+                ["Blocked / busy", "Ideas skipped because a rule said no, or because money was already in another stock."],
+                ["What to look for first", "The number of closed trades. Under 30, ignore everything else."],
+              ]}
+            />
+            <div className="scroll mt-3" tabIndex={0}>
               <table className="table">
                 <thead>
                   <tr>
@@ -284,15 +305,23 @@ export default async function Results({ searchParams }: { searchParams: Promise<
             )}
           </Section>
           <div className="grid gap-8 lg:grid-cols-2">
-            <Lines title="Equity by policy, $10,000 start" unit="usd" series={series} />
-            <Lines title="Drawdown from each policy's peak" unit="pct" series={dd} />
+            <Lines title="Equity by policy, $10,000 start" unit="usd" series={series} half />
+            <Lines title="Drawdown from each policy's peak" unit="pct" series={dd} half />
           </div>
+          <Guide
+            title="How to read these two charts"
+            items={[
+              ["Equity (first chart)", "How much money each method has now. Rising is good, and steady is better than jumpy."],
+              ["Drawdown (second chart)", "How far each method is below its own best day. A line at 0% is at its best. A deep dip is a painful stretch."],
+            ]}
+          />
           <Section
             title="What happened after each event"
             aside={`${study.length} events, ${left("complete")} complete, ${left("missing")} with missing prices, ${left("unscorable")} unscorable`}
           >
             <p className="mb-2 max-w-prose text-sm text-soft">
-              Return after three sessions, measured from the first price after the decision. Rejected ideas are included. This is not trading profit. News
+              How the stock moved in the three trading days after the app decided. “vs SPY” takes away what the whole market did, so it is the fairest column:
+              above zero means the news helped. Measured from the first price after the decision. Rejected ideas are included. This is not trading profit. News
               reached the desk a median {alertDelay === null ? "unknown time" : wait(alertDelay)} after publication.
               {withdrawn!.n > 0 && ` ${withdrawn!.n} left out because the event turned out to be misread or a duplicate.`}
             </p>
@@ -330,7 +359,10 @@ export default async function Results({ searchParams }: { searchParams: Promise<
               ))}
             </div>
           </Section>
-          <Section title="Were early sources right?">
+          <Section
+            title="Were early sources right?"
+            about="Which rumor sources turned out to be true. A source with many denied stories deserves less of your attention."
+          >
             {sources.length ? (
               <div className="scroll" tabIndex={0}>
                 <table className="table">
@@ -379,7 +411,15 @@ export default async function Results({ searchParams }: { searchParams: Promise<
               ],
             ] as const
           ).map(([t, xs]) => (
-            <Section key={t} title={t}>
+            <Section
+              key={t}
+              title={t}
+              about={
+                t.endsWith("rose most")
+                  ? "A check on the rules themselves. If rejected ideas keep rising, the rules may be too strict. A few big risers are normal."
+                  : "Losses the rules helped you avoid. The more there are here, the better the rules are doing their job."
+              }
+            >
               {!xs.length ? (
                 <p className="text-sm text-soft">None measured yet.</p>
               ) : (
@@ -421,7 +461,7 @@ export default async function Results({ searchParams }: { searchParams: Promise<
               )}
             </Section>
           ))}
-          <Section title="Closed trades" aside={`${trades.length}`}>
+          <Section title="Closed trades" about="Every finished practice trade, newest first." aside={`${trades.length}`}>
             <div className="scroll max-h-96 overflow-y-auto" tabIndex={0} role="region" aria-label="Closed trades table">
               <table className="table">
                 <thead>
@@ -452,7 +492,11 @@ export default async function Results({ searchParams }: { searchParams: Promise<
         </>
       )}
       {tests.length > 0 && (
-        <Section title="Tests of rule changes" aside={`${TEST_SESSIONS} unseen sessions each`}>
+        <Section
+          title="Tests of rule changes"
+          about="When you change the rules, the new version must prove itself on days it has never seen."
+          aside={`${TEST_SESSIONS} unseen sessions each`}
+        >
           <p className="mb-2 max-w-prose text-sm text-soft">Return beyond SPY after three sessions, for the ideas each version let through.</p>
           <div className="scroll" tabIndex={0}>
             <table className="table">
@@ -489,7 +533,7 @@ export default async function Results({ searchParams }: { searchParams: Promise<
           </div>
         </Section>
       )}
-      <Section title="Settings versions">
+      <Section title="Settings versions" about="Each time the rules changed, and how many stories were judged by them.">
         <ul className="space-y-1 text-sm">
           {cohorts.map((c) => (
             <li key={c.id}>

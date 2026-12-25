@@ -27,6 +27,8 @@
   --good-wash: #e0eeea;
   --open-wash: #f6ead2;
   --bad-wash: #f6e1db;
+  --up: #0a8f6a;
+  --down: #c8402a;
   --s1: #2a78d6;
   --s2: #eb6834;
   --s3: #4a3aa7;
@@ -46,6 +48,8 @@
     --good-wash: #1d3330;
     --open-wash: #3a2f1a;
     --bad-wash: #40241d;
+    --up: #23a07f;
+    --down: #e0573f;
     --s1: #3987e5;
     --s2: #d95926;
     --s3: #9085e9;
@@ -68,7 +72,7 @@
     @apply text-2xl leading-8 font-semibold tracking-tight text-balance;
   }
   h2 {
-    @apply text-base font-semibold;
+    @apply text-lg font-semibold tracking-tight;
   }
   h3 {
     @apply text-sm font-semibold;
@@ -101,6 +105,9 @@
   .tag {
     @apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium whitespace-nowrap;
   }
+  .note {
+    @apply rounded-lg bg-raised px-4 py-3 text-sm;
+  }
   .table {
     @apply w-full text-left text-sm;
   }
@@ -112,7 +119,10 @@
   }
   /* Chart text is drawn in viewBox units, so it shrinks and grows with the chart. These keep it readable. */
   .chart text {
-    @apply max-sm:text-[22px] lg:text-[11px];
+    @apply max-sm:text-[20px] lg:text-[12px];
+  }
+  .chart-half text {
+    @apply lg:text-[17px];
   }
   .scroll {
     @apply max-w-full overflow-x-auto;

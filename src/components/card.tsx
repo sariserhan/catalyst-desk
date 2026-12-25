@@ -3,8 +3,8 @@ import { paperOpen, watch } from "@/server/actions";
 import type { Card } from "@/server/queries";
 import { narrate } from "@/domain/narrate";
 import { ActionForm } from "./client";
-import { ago, dateTime, pct, STATE, time, usd } from "./format";
-import { Facts, Points, StageTag, StateTag } from "./ui";
+import { ago, dateTime, pct, STAGE, STATE, time, usd } from "./format";
+import { Facts, Guide, Points, StageTag, StateTag } from "./ui";
 export const story = (c: Card) =>
   narrate({
     symbol: c.symbol,
@@ -33,15 +33,18 @@ export function PaperPreview({ c, now }: { c: Card; now: Date }) {
     <details className="rounded-md border p-3">
       <summary className="font-medium">Preview paper trade</summary>
       <div className="mt-3 space-y-3">
+        <p className="max-w-prose text-sm text-soft">
+          A paper trade is practice with pretend money. No real order is ever sent. Look at planned risk first: it is what you would lose if the idea fails.
+        </p>
         <Facts
           items={[
             ["Shares", `${p.shares}, limited by ${p.limitedBy}`],
             ["Expected entry", `${usd(p.entry)} after slippage`],
             ["Highest entry", usd(p.maxEntry)],
-            ["Invalidation", usd(p.stop)],
-            ["Target", `${usd(p.target)}${p.targetBasis === "scenario" ? " (assumption, no prior high)" : ""}`],
+            ["Get out if it falls to", usd(p.stop)],
+            ["Take profit at", `${usd(p.target)}${p.targetBasis === "scenario" ? " (assumption, no prior high)" : ""}`],
             ["Planned risk", `${usd(p.netRisk)}. A gap can lose more`],
-            ["Planned reward", `${usd(p.netReward)}, ${p.ratio.toFixed(2)} to 1`],
+            ["Planned reward", `${usd(p.netReward)}, ${p.ratio.toFixed(2)} times the risk`],
           ]}
         />
         {old ? (
@@ -67,7 +70,6 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
       <div className="flex flex-wrap items-center gap-2">
         <StateTag state={c.state} />
         <StageTag stage={c.stage} />
-        <span className="text-sm text-soft">Next: {STATE[c.state]?.next}</span>
       </div>
       <h1 className="mt-2">{n.headline}</h1>
       <p className="mt-1">
@@ -80,15 +82,25 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
           <strong className="text-lg font-semibold">{c.symbol}</strong> {c.issuer}
         </span>
         <span>
-          <strong className="text-lg font-semibold">{usd(c.ask)}</strong> ask, {time(c.quote_at)} ({feed(c.quote_feed)})
+          <strong className="text-lg font-semibold">{usd(c.ask)}</strong> to buy now (ask), {time(c.quote_at)} ({feed(c.quote_feed)})
         </span>
-        <span>{m === null ? "Move since release: unavailable" : `${pct(m)} since release`}</span>
+        <span>{m === null ? "Move since the news: unavailable" : `${pct(m)} since the news`}</span>
         <span className="text-soft">
           Published {c.first_public_at ? dateTime(c.first_public_at) : "at an unknown time"}, seen {time(c.first_detected_at)}
         </span>
       </div>
+      <div className="note mt-4">
+        <p>
+          <strong className="font-semibold">In plain words. </strong>
+          {STATE[c.state]?.plain}
+        </p>
+        <p className="mt-1">
+          The news is marked {(STAGE[c.stage]?.label ?? c.stage).toLowerCase()}, meaning {STAGE[c.stage]?.plain}.{" "}
+          <strong className="font-semibold">What to do: {STATE[c.state]?.next.toLowerCase()}.</strong>
+        </p>
+      </div>
       {children}
-      <div className="mt-4 grid gap-6 md:grid-cols-2">
+      <div className="mt-6 grid gap-6 md:grid-cols-2">
         <div>
           <h2 className="mb-1.5">What supports it</h2>
           <Points items={n.bull} tone="good" empty="Nothing earns full credit yet." />
@@ -102,9 +114,9 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
       <div className="mt-4">
         <Facts
           items={[
-            ["Invalidated by", n.invalidation],
+            ["Give up on it if", n.invalidation],
             ["Still unknown", n.unknown.join("; ") || "Nothing scored as unknown"],
-            ["Next review", c.recheck_at ? dateTime(c.recheck_at) : "On the next new fact or price check"],
+            ["Checked again", c.recheck_at ? dateTime(c.recheck_at) : "On the next new fact or price check"],
           ]}
         />
       </div>
@@ -114,6 +126,14 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
 export function Scores({ c }: { c: Card }) {
   return (
     <div className="space-y-5">
+      <Guide
+        items={[
+          ["Catalyst score", "How strong the news is. Is it important, is the source trustworthy, is it new?"],
+          ["Opportunity score", "How good the timing is. Is there room left to rise, and is the possible loss small and clear?"],
+          ["What is a good score", "Both need to reach the minimum, normally 70 of 100. One high score cannot make up for a low one."],
+          ["What to look for", "Rows with few points are the weak spots. Unknown means the app could not find out, so it gives no points."],
+        ]}
+      />
       {(
         [
           ["Catalyst", c.cs, c.cc, c.components.catalyst],

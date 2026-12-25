@@ -35,7 +35,7 @@ test("the whole journey", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Close position" })).toBeVisible();
   await control(page, "Next session", "Clock advanced");
   await page.goto("/position");
-  await expect(page.getByText(/Adverse disclosure|Stop|Target/).first()).toBeVisible();
+  await expect(page.getByText(/Adverse disclosure|Stop|Take profit at/).first()).toBeVisible();
   const close = page.getByRole("button", { name: "Close position" });
   if (await close.isVisible()) {
     page.once("dialog", (d) => d.accept());

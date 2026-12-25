@@ -59,6 +59,7 @@ export default async function Desk({ children }: { children: React.ReactNode }) 
               ["/position", "Position"],
               ["/results", "Results"],
               ["/settings", "Settings"],
+              ["/learn", "Learn"],
             ].map(([h, l]) => (
               <Link key={h} href={h!} className="py-1 hover:underline">
                 {l}

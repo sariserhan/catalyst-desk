@@ -9,6 +9,7 @@ export const time = (x: When) => (d(x) ? `${T.format(d(x)!)} ET` : "unknown"),
   day = (x: When) => (d(x) ? D.format(d(x)!) : "unknown");
 export const plainDay = (x: string) =>
   new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${x}T00:00:00Z`));
+export const shortDay = (x: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${x}T00:00:00Z`));
 export const usd = (x: number | null | undefined, n = 2) =>
   x === null || x === undefined || Number.isNaN(x)
     ? "unavailable"
@@ -28,22 +29,54 @@ export function ago(x: When, now: Date) {
         ? `${Math.round(s / 3600)}h ago`
         : `${Math.round(s / 86400)}d ago`;
 }
-export const STATE: Record<string, { label: string; tone: Tone; next: string }> = {
-  paper_candidate: { label: "Paper candidate", tone: "good", next: "Paper trade" },
-  watching: { label: "Watching", tone: "open", next: "Watch" },
-  extended: { label: "Extended", tone: "open", next: "Do nothing" },
-  avoid: { label: "Avoid", tone: "bad", next: "Do nothing" },
-  data_unavailable: { label: "Data unavailable", tone: "open", next: "Investigate" },
-  no_setup: { label: "No setup", tone: "plain", next: "Do nothing" },
+export const STATE: Record<string, { label: string; tone: Tone; next: string; plain: string }> = {
+  paper_candidate: {
+    label: "Paper candidate",
+    tone: "good",
+    next: "Try a paper trade",
+    plain:
+      "The news is solid and recent, and the price has not run away yet. It passes every rule, so it is good enough to practise on with pretend money. It is not a promise that the price will rise.",
+  },
+  watching: {
+    label: "Watching",
+    tone: "open",
+    next: "Watch",
+    plain:
+      "Something interesting happened, but at least one rule is not met yet. Nothing to do now. Keep an eye on it and see whether the missing piece arrives.",
+  },
+  extended: {
+    label: "Extended",
+    tone: "open",
+    next: "Do nothing",
+    plain: "The price already jumped on this news. Buying after a big jump often means paying too much, so the app says to leave it alone.",
+  },
+  avoid: {
+    label: "Avoid",
+    tone: "bad",
+    next: "Do nothing",
+    plain: "Something about this counts clearly against it, such as bad news, a denied story or a stock too risky to trade. Leave it alone.",
+  },
+  data_unavailable: {
+    label: "Data unavailable",
+    tone: "open",
+    next: "Investigate",
+    plain: "A fact the rules need, usually a current price, is missing. The app will not guess. This often clears up when the market opens.",
+  },
+  no_setup: {
+    label: "No setup",
+    tone: "plain",
+    next: "Do nothing",
+    plain: "There is news, but it is too small, too old or too uncertain to act on. Most news ends up here, and that is normal.",
+  },
 };
-export const STAGE: Record<string, { label: string; tone: Tone }> = {
-  confirmed: { label: "Confirmed", tone: "good" },
-  reported: { label: "Reported, unconfirmed", tone: "open" },
-  unverified: { label: "Unverified", tone: "open" },
-  denied: { label: "Denied", tone: "bad" },
-  disputed: { label: "Disputed", tone: "bad" },
-  expired: { label: "Expired", tone: "plain" },
-  superseded: { label: "Superseded", tone: "plain" },
+export const STAGE: Record<string, { label: string; tone: Tone; plain: string }> = {
+  confirmed: { label: "Confirmed", tone: "good", plain: "the company or an official source said it" },
+  reported: { label: "Reported, unconfirmed", tone: "open", plain: "a news outlet said it, but the company has not" },
+  unverified: { label: "Unverified", tone: "open", plain: "only a rumor so far" },
+  denied: { label: "Denied", tone: "bad", plain: "the company said it is not true" },
+  disputed: { label: "Disputed", tone: "bad", plain: "sources contradict each other" },
+  expired: { label: "Expired", tone: "plain", plain: "nothing new for three trading days, so it was dropped" },
+  superseded: { label: "Superseded", tone: "plain", plain: "replaced by a newer or corrected entry" },
 };
 export type Tone = "good" | "open" | "bad" | "plain";
 export const TIER: Record<string, string> = {

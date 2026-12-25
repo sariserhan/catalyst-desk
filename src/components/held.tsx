@@ -32,10 +32,10 @@ export function Held({ p, q, now }: { p: any; q: { bid: number | null; ask: numb
               "Current value unavailable."
             ) : (
               <>
-                Now {usd(q!.bid)} bid, {pnl >= 0 ? "up" : "down"} {usd(Math.abs(pnl))} ({pct(q!.bid! / p.entry - 1)}), priced {ago(q!.at, now)}.
+                Now {usd(q!.bid)} if you sold (bid), {pnl >= 0 ? "up" : "down"} {usd(Math.abs(pnl))} ({pct(q!.bid! / p.entry - 1)}), priced {ago(q!.at, now)}.
               </>
             )}{" "}
-            {p.plan?.stop ? `Invalidation ${usd(p.plan.stop)}.` : ""} {p.plan?.target ? `Target ${usd(p.plan.target)}.` : ""}
+            {p.plan?.stop ? `Get out if it falls to ${usd(p.plan.stop)}.` : ""} {p.plan?.target ? `Take profit at ${usd(p.plan.target)}.` : ""}
           </>
         )}
       </p>

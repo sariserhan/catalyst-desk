@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { outlook } from "@/domain/outlook";
+import { guess, outlook, type Candle } from "@/domain/outlook";
 /** Repeatable noise, so the measured coverage does not change from run to run. */
 function walk(n: number, daily: number, seed = 7, drift = 0) {
   let s = seed,
@@ -57,5 +57,54 @@ describe("range for the next five sessions", () => {
     expect(outlook(walk(106, 0.02), ["a"])).toBeNull();
     expect(outlook(walk(106, 0), ahead)).toBeNull();
     expect(outlook([...walk(105, 0.02), { date: "x", close: 0 }], ahead)).toBeNull();
+  });
+});
+
+describe("drawn guess for the next five sessions", () => {
+  const candles = (n: number, daily = 0.02, seed = 7): Candle[] => {
+    const w = walk(n, daily, seed);
+    return w.map((b, i) => {
+      const open = i ? w[i - 1]!.close * 1.001 : b.close;
+      return { date: b.date, open, close: b.close, high: Math.max(open, b.close) * 1.004, low: Math.min(open, b.close) * 0.996 };
+    });
+  };
+  it("draws possible candles, dated after the last real one", () => {
+    const g = guess(candles(106), ahead)!;
+    expect(g.days.map((d) => d.date)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(g.alike).toHaveLength(1);
+    for (const d of g.days) expect(d.high >= Math.max(d.open, d.close) && d.low <= Math.min(d.open, d.close) && d.low > 0).toBe(true);
+  });
+  it("replays what followed when the same pattern keeps repeating", () => {
+    const steps = [0.01, -0.02, 0.03, 0.01, -0.01, 0.02, -0.03, 0.015];
+    let price = 50;
+    const bars = Array.from({ length: 88 }, (_, i) => {
+        const open = price;
+        price *= Math.exp(steps[i % 8]!);
+        return { date: `d${i}`, open, close: price, high: Math.max(open, price), low: Math.min(open, price) };
+      }),
+      g = guess(bars, ahead)!;
+    let next = price;
+    g.days.forEach((d, i) => {
+      next *= Math.exp(steps[i]!);
+      expect(d.close).toBeCloseTo(next, 6);
+    });
+    expect(g.tested.right).toBe(g.tested.periods);
+  });
+  it("has no skill on random prices, and never looks ahead", () => {
+    let right = 0,
+      periods = 0;
+    for (let seed = 1; seed <= 150; seed++) {
+      const t = guess(candles(106, 0.02, seed * 7919), ahead)!.tested;
+      right += t.right;
+      periods += t.periods;
+    }
+    expect(right / periods).toBeGreaterThan(0.44);
+    expect(right / periods).toBeLessThan(0.56);
+  });
+  it("draws nothing without enough sound history", () => {
+    expect(guess(candles(59), ahead)).toBeNull();
+    expect(guess(candles(106), ["a"])).toBeNull();
+    expect(guess(candles(106, 0), ahead)).toBeNull();
+    expect(guess([...candles(105), { date: "x", open: 1, high: 1, low: 0, close: 1 }], ahead)).toBeNull();
   });
 });

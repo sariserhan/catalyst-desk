@@ -120,8 +120,14 @@ export default async function Settings() {
     n = notes[0]?.value ?? {};
   return (
     <div className="space-y-8">
-      <h1>Connections and settings</h1>
-      <Section title="Sources">
+      <div>
+        <h1>Connections and settings</h1>
+        <p className="mt-1 max-w-prose text-soft">Where the news and prices come from, and how strict the rules are. You can leave all of this as it is.</p>
+      </div>
+      <Section
+        title="Sources"
+        about="Each service the app reads. Working is good. A failing one is tried again by itself, so you only need to act if it stays red for a day."
+      >
         {demo ? (
           <p className="max-w-prose text-sm">
             The demo contacts nobody. Everything comes from a seeded generator. Real sources live in a separate research database: see docs/activation.md.
@@ -182,7 +188,7 @@ export default async function Settings() {
         )}
       </Section>
       <div className="grid gap-8 md:grid-cols-2">
-        <Section title="Capacity">
+        <Section title="Capacity" about="How much of the free limits is used.">
           <Facts
             items={[
               [
@@ -208,7 +214,7 @@ export default async function Settings() {
             ]}
           />
         </Section>
-        <Section title="Gaps in coverage">
+        <Section title="Gaps in coverage" about="Times when the app was not listening and may have missed news.">
           {gaps.length ? (
             <ul className="space-y-1 text-sm">
               {gaps.map((g, i) => (
@@ -222,7 +228,11 @@ export default async function Settings() {
           )}
         </Section>
       </div>
-      <Section title="Needs your review" aside={`${held.length} uncertain matches`}>
+      <Section
+        title="Needs your review"
+        about="Stories the app could not match to a company with certainty. Answer yes or no if you know. Skipping them is safe."
+        aside={`${held.length} uncertain matches`}
+      >
         {held.length ? (
           <ul className="divide-y text-sm">
             {held.map((h) => (
@@ -447,7 +457,11 @@ export default async function Settings() {
         </ActionForm>
         <p className="mt-2 max-w-prose text-sm text-soft">Imported prices are for exploring. They never make a stock eligible and never enter results.</p>
       </Section>
-      <Section title="Rules" aside={`Version ${cfg.id}`}>
+      <Section
+        title="Rules"
+        about="How strict the app is. If you are new, keep the defaults. Loosening them gives more ideas, not better ones."
+        aside={`Version ${cfg.id}`}
+      >
         <p className="mb-3 max-w-prose text-sm text-soft">
           These are starting assumptions, not a proven edge. Any change starts a new cohort, leaves old decisions as they were, and seals its results for 20
           sessions so it is judged on days nobody has seen.
@@ -474,7 +488,7 @@ export default async function Settings() {
           <button className="btn">Save rules</button>
         </ActionForm>
       </Section>
-      <Section title="Notifications">
+      <Section title="Notifications" about="When the app may interrupt you.">
         <div className="space-y-3">
           <AskNotify />
           <ActionForm action={preferences} className="grid max-w-xl gap-2">
@@ -501,7 +515,7 @@ export default async function Settings() {
           <p className="text-sm text-soft">Nothing is delivered when the browser is closed. The demo never sends notifications.</p>
         </div>
       </Section>
-      <Section title="Recent activity">
+      <Section title="Recent activity" about="Changes you made, for your own records.">
         <ul className="space-y-1 text-sm">
           {audit.map((a, i) => (
             <li key={i}>

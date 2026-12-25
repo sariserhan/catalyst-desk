@@ -15,7 +15,11 @@ export function LocalAnalysis({ written, docs, event }: { written: Stored | null
   const kept = written?.status === "ok" ? written.body : null,
     body = kept && !written!.explains ? { ...kept, explanation: [] } : kept;
   return (
-    <Section title="Local analysis" aside={body ? `Written by ${written!.model}, ${dateTime(written!.at)}` : undefined}>
+    <Section
+      title="Local analysis"
+      about="A summary written by the AI model on your own computer, with the sentence each point is based on."
+      aside={body ? `Written by ${written!.model}, ${dateTime(written!.at)}` : undefined}
+    >
       <p className="mb-3 max-w-prose text-sm text-soft">
         Wording only. The labels, scores and decision come from the app&rsquo;s rules, and nothing here can change them.
       </p>

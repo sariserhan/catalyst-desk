@@ -62,6 +62,9 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
     <div className="space-y-8">
       <div>
         <h1>Search</h1>
+        <p className="mt-1 max-w-prose text-soft">
+          Look through every story the app has stored. Type a company, a ticker or a plain question, or try an example below.
+        </p>
         <form action={runSearch} className="mt-3 flex gap-2">
           <label className="sr-only" htmlFor="q">
             Search
@@ -149,7 +152,11 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
           <button className="btn justify-self-start">Apply filters</button>
         </form>
       </details>
-      <Section title={any ? "Results" : "Latest developments"} aside={`${rows.length}${rows.length === 60 ? " shown, narrow the search for more" : ""}`}>
+      <Section
+        title={any ? "Results" : "Latest developments"}
+        about="The first label is what the app decided. The second is how sure the news is. The percentage is how far the price has moved since the news."
+        aside={`${rows.length}${rows.length === 60 ? " shown, narrow the search for more" : ""}`}
+      >
         {rows.length ? (
           <ol className="divide-y">
             {rows.map((c) => (
@@ -178,7 +185,11 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
           <p className="text-sm text-soft">Nothing stored matches. Remove a filter, or check in Settings which sources are connected.</p>
         )}
       </Section>
-      <Section title="Watchlist" aside={`${list.length} names, ${list.filter((w) => w.live_slot).length} with live prices`}>
+      <Section
+        title="Watchlist"
+        about="Stocks the app follows more closely. Pin one to keep it here, or ask for an alert when it moves by a percentage you choose. 5 is a sensible start."
+        aside={`${list.length} names, ${list.filter((w) => w.live_slot).length} with live prices`}
+      >
         {list.length ? (
           <div className="max-h-[32rem] overflow-auto" tabIndex={0} role="region" aria-label="Watchlist table">
             <table className="table">
@@ -236,7 +247,11 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
         )}
       </Section>
       <div className="grid gap-8 md:grid-cols-2">
-        <Section title="Add a public link" id="add">
+        <Section
+          title="Add a public link"
+          id="add"
+          about="Found a story the app missed? Add it. Your links are treated as unproven until a better source agrees."
+        >
           <ActionForm action={addEvidence} className="grid gap-2">
             <label className="text-sm">
               Ticker
@@ -267,7 +282,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
             <button className="btn justify-self-start">Add evidence</button>
           </ActionForm>
         </Section>
-        <Section title="Add a dated event">
+        <Section title="Add a dated event" about="A day when news is expected, such as an earnings report or a court ruling.">
           <ActionForm action={addCalendar} className="grid gap-2">
             <label className="text-sm">
               Ticker

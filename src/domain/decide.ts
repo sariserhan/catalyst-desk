@@ -202,22 +202,27 @@ export function marketBlockers(m: MarketView, p: Params): Blocker[] {
       if (when) b.push({ code, kind, text });
     };
   add(m.eligible === false, "ineligible", "reject", `Not eligible: ${m.eligibilityReasons.join("; ")}`);
-  add(m.eligible === null, "eligibility_missing", "data", "No eligibility snapshot for this session");
+  add(m.eligible === null, "eligibility_missing", "data", "The daily check that this stock is safe enough to trade has not run for it");
   add(m.unresolvedAction, "corporate_action", "reject", "Unhandled corporate action");
   add(m.manipulation, "manipulation", "reject", "Credible manipulation concern");
   add(m.halted, "halted", "reject", "Trading is halted");
   add(m.phase === "unknown", "calendar", "data", "Exchange calendar unavailable");
-  add(m.phase === "closed", "closed", "wait", "The regular session is closed");
+  add(m.phase === "closed", "closed", "wait", "The market is closed");
   add(m.minutesSinceOpen !== null && m.minutesSinceOpen < p.openBufferMin, "opening", "wait", `Within ${p.openBufferMin} minutes of the open`);
   add(m.minutesToClose !== null && m.minutesToClose <= p.closeBufferMin, "closing", "wait", `Within ${p.closeBufferMin} minutes of the close`);
-  if (m.bid === null || m.ask === null || m.quoteAgeS === null) add(true, "quote_missing", "data", "No current bid and ask");
+  if (m.bid === null || m.ask === null || m.quoteAgeS === null) add(true, "quote_missing", "data", "There is no current price");
   else {
     add(m.quoteAgeS < 0 || m.quoteAgeS > p.quoteMaxAgeS, "quote_stale", "data", `Quote is ${Math.round(m.quoteAgeS)}s old`);
     add(m.bid <= 0 || m.ask <= m.bid, "quote_crossed", "data", "Bid and ask are crossed, locked or not positive");
-    add(m.ask > m.bid && (m.ask - m.bid) / ((m.ask + m.bid) / 2) > p.maxSpread + 1e-9, "spread", "reject", "Spread is too wide");
+    add(
+      m.ask > m.bid && (m.ask - m.bid) / ((m.ask + m.bid) / 2) > p.maxSpread + 1e-9,
+      "spread",
+      "reject",
+      "The gap between the buying and selling price is too wide",
+    );
   }
   add(m.haltAgeMin === null || m.haltAgeMin > p.haltMaxAgeMin, "halt_check", "data", "No recent halt check");
-  add(m.extension === null, "baseline", "data", "No reliable pre-event price");
+  add(m.extension === null, "baseline", "data", "The price just before the news is not known");
   add(m.extension !== null && m.extension >= p.extensionLimit, "extended", "extended", `Already moved ${m.extension?.toFixed(1)}× a typical day`);
   add(m.binaryInHold !== null, "binary_event", "reject", m.binaryInHold ?? "");
   return b;

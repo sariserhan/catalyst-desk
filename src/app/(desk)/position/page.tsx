@@ -20,11 +20,16 @@ export default async function Position() {
   const unread = alerts.filter((a) => !a.acked_at);
   return (
     <div className="space-y-8">
-      <h1>Position and alerts</h1>
+      <div>
+        <h1>Position and alerts</h1>
+        <p className="mt-1 max-w-prose text-soft">
+          The stock you hold now, for practice or recorded by you, and messages about anything that changed. The app follows one position at a time.
+        </p>
+      </div>
       {p ? (
         <>
           <Held p={p} q={q} now={now} />
-          <Section title="Plan">
+          <Section title="Plan" about="What you decided before buying. Stick to it: the get-out price protects you from hoping too long.">
             {p.plan?.target ? (
               <Facts
                 items={[
@@ -38,9 +43,9 @@ export default async function Position() {
                       p.thesis
                     ),
                   ],
-                  ["Planned risk", usd(p.plan.netRisk)],
-                  ["Invalidation", usd(p.plan.stop)],
-                  ["Target", usd(p.plan.target)],
+                  ["Most you planned to lose", usd(p.plan.netRisk)],
+                  ["Get out if it falls to", usd(p.plan.stop)],
+                  ["Take profit at", usd(p.plan.target)],
                   ["Entered", p.entry_at ? dateTime(p.entry_at) : "Not filled"],
                 ]}
               />
@@ -48,7 +53,7 @@ export default async function Position() {
               <Facts
                 items={[
                   ["Thesis", p.thesis],
-                  ["Invalidation", p.plan?.stop ? usd(p.plan.stop) : "Not set"],
+                  ["Get out if it falls to", p.plan?.stop ? usd(p.plan.stop) : "Not set"],
                   ["Entered", dateTime(p.entry_at)],
                 ]}
               />
@@ -122,6 +127,7 @@ export default async function Position() {
       )}
       <Section
         title="Alerts"
+        about="Urgent means look today. Notice means something changed. Info is only for reading."
         aside={
           unread.length ? (
             <ActionForm action={ack}>
@@ -167,7 +173,10 @@ export default async function Position() {
           <p className="text-sm text-soft">No alerts yet.</p>
         )}
       </Section>
-      <Section title="Journal">
+      <Section
+        title="Journal"
+        about="Every finished trade, with what you paid, what you got and why it ended. Read it every few weeks and look for mistakes you repeat."
+      >
         {past.length ? (
           <div className="scroll" tabIndex={0}>
             <table className="table">
@@ -206,7 +215,7 @@ export default async function Position() {
         )}
       </Section>
       {!p && (
-        <Section title="Track a position held elsewhere">
+        <Section title="Track a position held elsewhere" about="Already own a stock at a broker? Record it here and the app will warn you about news on it.">
           <ActionForm action={manualOpen} className="grid max-w-xl grid-cols-2 gap-2">
             <label className="text-sm">
               Ticker

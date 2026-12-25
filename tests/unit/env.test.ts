@@ -47,7 +47,9 @@ describe("owner credentials", () => {
     process.env = { PATH: saved.PATH, NODE_ENV: "production" } as NodeJS.ProcessEnv;
     const req = createRequire(createRequire(import.meta.url).resolve("next/package.json"));
     (req("@next/env") as { loadEnvConfig(dir: string, dev: boolean, log: object): void }).loadEnvConfig(dir, false, { info() {}, error() {} });
-    expect(validHash(process.env.OWNER_PASSWORD_HASH!)).toBe(false);
+    // Some random hashes happen to survive the expansion. What must never happen is a changed one that still looks valid.
+    const seen = process.env.OWNER_PASSWORD_HASH!;
+    expect(seen === phc || !validHash(seen)).toBe(true);
     loadEnvFiles(dir);
     expect(process.env.OWNER_PASSWORD_HASH).toBe(phc);
   });

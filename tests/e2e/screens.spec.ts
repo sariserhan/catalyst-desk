@@ -9,13 +9,28 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   const event = await page.getByRole("link", { name: "See the evidence" }).getAttribute("href");
   await page.goto(event!);
   await expect(page.getByText("thinks the $ZALD order is bigger")).toBeVisible();
-  const outlook = page.locator("section").filter({ has: page.getByRole("heading", { name: "Past month and next five sessions" }) });
-  await expect(outlook.getByRole("img", { name: /range for the next 5 sessions/ })).toBeVisible();
-  await expect(outlook.getByText(/80% by design\. It held in \d+ of \d+ earlier/)).toBeVisible();
-  await expect(outlook.getByText(/: opened \$[\d.,]+, closed \$[\d.,]+, [+−-]?[\d.]+% from the close before/)).toBeVisible();
+  const outlook = page.locator("section").filter({ has: page.getByRole("heading", { name: "The price, and a guess at the next five days" }) }),
+    chart = outlook.getByRole("img", { name: /then a guess at the next 5 trading days/ });
+  await expect(chart).toBeVisible();
+  // One box for each real day and each guessed day. The simple line leaves them out, and the choice is remembered.
+  const boxes = chart.locator("g > rect"),
+    days = await boxes.count();
+  expect(days).toBeGreaterThan(22);
+  await outlook.getByRole("button", { name: "Simple line" }).click();
+  await expect(boxes).toHaveCount(0);
+  await page.reload();
+  await expect(outlook.getByRole("button", { name: "Simple line" })).toHaveAttribute("aria-pressed", "true");
+  await expect(boxes).toHaveCount(0);
+  if (info.project.name !== "mobile") await outlook.screenshot({ path: `${process.env.E2E_SHOTS ?? "test-results/shots"}/chart-line.png` });
+  await outlook.getByRole("button", { name: "Candles" }).click();
+  await expect(boxes).toHaveCount(days);
+  await chart.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(outlook.getByText(/^Guess for /)).toBeVisible();
+  await expect(outlook.getByText(/the same as flipping a coin\. For ZALD it was right \d+ times/)).toBeVisible();
+  await expect(outlook.getByText("The blue part has not happened")).toBeVisible();
   await outlook.getByText("Show as a table").click();
-  expect(await outlook.getByRole("table").last().getByRole("row").count()).toBeGreaterThan(18);
-  await expect(outlook.getByText(/^None\. In our tests/)).toBeVisible();
+  await expect.poll(() => outlook.getByRole("table").last().getByRole("row").count()).toBeGreaterThan(18);
   for (const scheme of ["light", "dark"] as const)
     for (const [name, path] of [
       ["today", "/"],
@@ -25,6 +40,7 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
       ["results", "/results"],
       ["replay", "/results/replay"],
       ["settings", "/settings"],
+      ["learn", "/learn"],
     ] as const) {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto(path);

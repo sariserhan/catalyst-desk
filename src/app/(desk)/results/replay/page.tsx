@@ -53,7 +53,11 @@ export default async function Replay({ searchParams }: { searchParams: Promise<R
         {step(r.previous, "Earlier decision")}
         {step(r.next, "Later decision")}
       </form>
-      <Section title="What the desk showed" aside={`${r.rows.length} live developments`}>
+      <Section
+        title="What the desk showed"
+        about="Pick an old date and see what you would have seen then. Try to decide for yourself first, then open the event to see what happened."
+        aside={`${r.rows.length} live developments`}
+      >
         {r.rows.length ? (
           <ol className="divide-y">
             {r.rows.map((c) => (

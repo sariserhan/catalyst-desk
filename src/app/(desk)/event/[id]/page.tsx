@@ -3,28 +3,14 @@ import { ActionForm } from "@/components/client";
 import { Lead, PaperPreview, Scores, Watch } from "@/components/card";
 import { LocalAnalysis } from "@/components/analysis";
 import { Lines, PriceChart } from "@/components/charts";
-import { OutlookChart } from "@/components/outlook";
+import { Forecast, reactionDay } from "@/components/forecast";
 import { big, dateTime, pct, plainDay, TIER, time, usd, words } from "@/components/format";
-import { Facts, Out, Section, StageTag, StateTag, Tag } from "@/components/ui";
+import { Facts, Guide, Out, Section, StageTag, StateTag, Tag } from "@/components/ui";
 import { annotate, correctCompany, refreshEvent, relationship } from "@/server/actions";
-import type { Outlook } from "@/domain/outlook";
 import { ready } from "@/server/db";
 import { env } from "@/server/env";
 import { modelReady } from "@/server/local-model";
 import { ahead, appNow, card, chart, eventDetail, fit, position, response } from "@/server/queries";
-function outlookFacts(o: Outlook, symbol: string): [string, string][] {
-  const end = o.steps.at(-1)!,
-    { in80, periods } = o.tested;
-  return [
-    [`Close on ${plainDay(end.date)}`, `${usd(end.low80)} to ${usd(end.high80)} (80%), ${usd(end.low50)} to ${usd(end.high50)} (50%)`],
-    [
-      "Confidence in the range",
-      `80% by design. It held in ${in80} of ${periods} earlier five-session periods for ${symbol} (${Math.round((100 * in80) / periods)}%), which overlap`,
-    ],
-    ["Confidence in direction", "None. In our tests, recent moves did no better than a coin flip at telling up from down"],
-    ["Based on", `Closing prices up to ${plainDay(o.from.date)}. It does not read the news above`],
-  ];
-}
 export default async function Event({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^\d{1,18}$/.test(id)) notFound();
@@ -35,7 +21,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
   const model = modelReady(env()) ? env().OLLAMA_MODEL! : null;
   const since = c.first_public_at ?? c.first_detected_at,
     range = (x: number) => `${(x * 100).toFixed(1)}%`;
-  const [d, points, held, moves, suits, range5] = await Promise.all([
+  const [d, points, held, moves, suits, daily] = await Promise.all([
       eventDetail(sql, now, c, model),
       chart(sql, c.instrument_id, now, since),
       position(sql),
@@ -61,6 +47,20 @@ export default async function Event({ params }: { params: Promise<{ id: string }
   ];
   return (
     <div className="space-y-8">
+      <nav aria-label="On this page" className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        {[
+          ["chart", "Chart and guess"],
+          ["evidence", "Is the news real?"],
+          ["reaction", "How the price reacted"],
+          ["scores", "Scores"],
+          ["more", "History and details"],
+          ["notes", "Your notes"],
+        ].map(([k, l]) => (
+          <a key={k} className="link" href={`#${k}`}>
+            {l}
+          </a>
+        ))}
+      </nav>
       <Lead c={c}>
         <div className="mt-4 flex flex-wrap items-start gap-2">
           <Watch c={c} />
@@ -75,8 +75,22 @@ export default async function Event({ params }: { params: Promise<{ id: string }
           </div>
         )}
       </Lead>
+      <Section title="The price, and a guess at the next five days" id="chart">
+        <Forecast
+          symbol={c.symbol}
+          data={daily}
+          news={reactionDay(since)}
+          scheduled={!!daily?.o && d.calendar.some((x) => x.binary_risk && x.on_date <= daily.o!.steps.at(-1)!.date)}
+          merger={c.family === "merger"}
+        />
+      </Section>
       {model && <LocalAnalysis written={d.written} docs={d.standing} event={String(c.event_id)} />}
-      <Section title="Evidence" aside={`${d.evidence.length} documents, ${roots} independent root${roots === 1 ? "" : "s"}`}>
+      <Section
+        title="Evidence"
+        id="evidence"
+        about="Where this story comes from. The company itself or a government filing is strongest. A social post alone proves nothing. Independent root means a source that did not just copy another one."
+        aside={`${d.evidence.length} documents, ${roots} independent root${roots === 1 ? "" : "s"}`}
+      >
         <ol className="space-y-4">
           {d.evidence.map((e, i) => (
             <li key={i} className="text-sm">
@@ -138,7 +152,11 @@ export default async function Event({ params }: { params: Promise<{ id: string }
           </a>
         </p>
       </Section>
-      <Section title="Price since the release">
+      <Section
+        title="Price since the release"
+        id="reaction"
+        about="A close-up of the hours around the news. It shows whether the news moved the price, or the whole market was moving anyway."
+      >
         <PriceChart
           title={`${c.symbol}, 15-minute closes`}
           points={points}
@@ -148,6 +166,18 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             { t: +c.first_detected_at, label: "First seen", tone: "good" as const },
           ]}
         />
+        {points.length > 1 && (
+          <div className="mt-3">
+            <Guide
+              items={[
+                ["The dark line", "The price every 15 minutes. Nights and weekends are left out."],
+                ["The dashed line", "The price just before the news. Above it means the stock gained since then."],
+                ["Published and First seen", "When the news came out, and when this app noticed it."],
+                ["What to look for", "A quick rise that holds is a good sign. A spike that drops back to the dashed line means the market shrugged it off."],
+              ]}
+            />
+          </div>
+        )}
         {moves.length > 0 ? (
           <div className="mt-6">
             <Lines title={`Change since ${c.first_public_at ? "the release" : "it was first seen"}, against the market`} unit="pct" series={moves} />
@@ -160,60 +190,47 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             )}
           </div>
         ) : null}
-        <div className="mt-3">
+        {moves.length > 0 && (
+          <div className="mt-3">
+            <Guide
+              items={[
+                ["All lines start at 0%", "Each line shows how much that thing went up or down from the same moment."],
+                ["SPY", "The whole US market. The other line is the company's own industry."],
+                [
+                  "What to look for",
+                  "The stock's line pulling away from the others means the news did it. If all lines move together, it was just a market day.",
+                ],
+              ]}
+            />
+          </div>
+        )}
+        <div className="mt-4">
           <Facts
             items={[
-              ["Beyond SPY / sector", `${beyond(spy)} / ${beyond(sector)} since the same moment`],
-              ["Baseline", c.inputs.baseline ? `${usd(c.inputs.baseline.price)}, ${c.inputs.baseline.label}` : "Unavailable"],
-              ["Extension", c.features.extension === null ? "Unavailable" : `${c.features.extension.toFixed(2)}× a typical day's range`],
-              ["SPY / sector today", `${pct(c.features.spy)} / ${pct(c.features.sector)}`],
+              ["Better than SPY / its industry", `${beyond(spy)} / ${beyond(sector)} since the same moment`],
+              ["Price before the news", c.inputs.baseline ? `${usd(c.inputs.baseline.price)}, ${c.inputs.baseline.label}` : "Unavailable"],
+              ["How far it already moved", c.features.extension === null ? "Unavailable" : `${c.features.extension.toFixed(2)}× a typical day's range`],
+              ["Market / industry today", `${pct(c.features.spy)} / ${pct(c.features.sector)}`],
               [
-                "Market value",
+                "Whole company is worth",
                 suits.marketCap === null
                   ? "Unavailable"
                   : `$${big(suits.marketCap)}, ${plainDay(suits.asOf!)}${suits.capOk ? "" : ". Smaller than the $2B the watchlist prefers"}`,
               ],
               [
-                "Typical daily range",
+                "Usual move in a day",
                 suits.range === null ? "Unavailable" : `${range(suits.range)}${suits.rangeOk ? "" : ". Outside the 1.5% to 6% the watchlist prefers"}`,
               ],
-              ["Volume through", c.inputs.volumeCutoff ? time(c.inputs.volumeCutoff) : "Unavailable"],
+              ["Volume counted up to", c.inputs.volumeCutoff ? time(c.inputs.volumeCutoff) : "Unavailable"],
             ]}
           />
         </div>
       </Section>
-      <Section title="Past month and next five sessions" aside="The range is hypothetical">
-        {range5 ? (
-          <>
-            <OutlookChart symbol={c.symbol} past={range5.past} o={range5.o} />
-            <div className="mt-3">
-              <Facts
-                items={[
-                  [
-                    "Previous session",
-                    `${plainDay(range5.past.at(-1)!.date)}: opened ${usd(range5.past.at(-1)!.open)}, closed ${usd(range5.past.at(-1)!.close)}, ${pct(range5.past.at(-1)!.close / range5.before - 1)} from the close before`,
-                  ],
-                  ...(range5.o ? outlookFacts(range5.o, c.symbol) : []),
-                ]}
-              />
-            </div>
-            {!range5.o && <p className="mt-2 text-sm text-soft">The range for the next sessions needs 60 sessions of prices.</p>}
-            {range5.o && d.calendar.some((x) => x.binary_risk && x.on_date <= range5.o!.steps.at(-1)!.date) && (
-              <p className="mt-2 max-w-prose text-sm">A scheduled event falls inside these sessions, so the real move could be much larger than this range.</p>
-            )}
-            {range5.o && c.family === "merger" && (
-              <p className="mt-2 max-w-prose text-sm">If this company is being bought, an agreed price can hold the stock far tighter than this range.</p>
-            )}
-          </>
-        ) : (
-          <p className="text-sm text-soft">No daily prices up to the latest close, or a split is unresolved.</p>
-        )}
-      </Section>
-      <Section title="Scores">
+      <Section title="Scores" id="scores" about="Two marks out of 100. They decide what is worth looking at first. They are not a chance of making money.">
         <Scores c={c} />
       </Section>
-      <div className="grid gap-8 md:grid-cols-2">
-        <Section title="Past decisions">
+      <div id="more" className="grid scroll-mt-4 gap-8 md:grid-cols-2">
+        <Section title="Past decisions" about="What the app concluded earlier, and why it changed its mind.">
           <ol className="space-y-2 text-sm">
             {d.history.map((h) => (
               <li key={h.id}>
@@ -226,7 +243,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             ))}
           </ol>
         </Section>
-        <Section title="Claim history">
+        <Section title="Claim history" about="How the story grew, for example from rumor to confirmed.">
           <ol className="space-y-2 text-sm">
             {d.transitions.map((t, i) => (
               <li key={i}>
@@ -238,7 +255,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             ))}
           </ol>
         </Section>
-        <Section title="Related companies">
+        <Section title="Related companies" about="Suppliers, customers or rivals that the same news could affect.">
           {d.related.length ? (
             <ul className="space-y-3 text-sm">
               {d.related.map((r) => (
@@ -272,7 +289,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             <p className="text-sm text-soft">No sourced relationships recorded.</p>
           )}
         </Section>
-        <Section title="Next 30 days">
+        <Section title="Next 30 days" about="Dates already known for this company. Prices can jump on them.">
           {d.calendar.length ? (
             <ul className="space-y-1 text-sm">
               {d.calendar.map((x, i) => (
@@ -287,7 +304,10 @@ export default async function Event({ params }: { params: Promise<{ id: string }
           )}
         </Section>
       </div>
-      <Section title="From filings">
+      <Section
+        title="From filings"
+        about="The company’s own reported numbers. Compare the size of the news with its revenue: a $5M contract is big for a small company and nothing for a giant."
+      >
         {d.facts.length ? (
           <div className="scroll" tabIndex={0}>
             <table className="table">
@@ -357,7 +377,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
           </ul>
         </Section>
       )}
-      <Section title="Your notes">
+      <Section title="Your notes" id="notes" about="Write down what you think now. It is the best way to learn from it later.">
         {d.notes.length > 0 && (
           <ul className="mb-4 space-y-2 text-sm">
             {d.notes.map((n, i) => (

@@ -4,7 +4,7 @@ import { preferred } from "@/domain/measures";
 import { SECTOR_ETF } from "@/engine/apply";
 import type { Filter } from "@/domain/search";
 import { loadSessions, loadSplits, onNewBasis } from "@/engine/market";
-import { outlook } from "@/domain/outlook";
+import { guess, outlook } from "@/domain/outlook";
 import { ready, recordTransfer, type Db } from "./db";
 import { brief, stored } from "@/runner/analyst";
 import { env } from "./env";
@@ -146,7 +146,7 @@ export async function response(sql: Db, c: Pick<Card, "instrument_id" | "symbol"
   // Without a price for the stock itself there is nothing to compare.
   return made[0]!.points.length > 1 ? made.filter((m) => m.points.length > 1) : [];
 }
-/** Daily prices for the past month, and the range for the next five sessions. Nothing is shown when the latest close is missing or a split is unresolved. */
+/** Daily prices for the past month, then the range and a drawn guess for the next five sessions. Nothing is shown when the latest close is missing or a split is unresolved. */
 export async function ahead(sql: Db, instrumentId: string, now: Date) {
   const sessions = await loadSessions(sql, now),
     last = sessions.filter((s) => s.closeAt <= now).at(-1)?.date,
@@ -165,7 +165,7 @@ export async function ahead(sql: Db, instrumentId: string, now: Date) {
   if (bars.at(-1)?.date !== last) return null;
   month.setUTCDate(month.getUTCDate() - 31);
   const past = bars.filter((b) => b.date > month.toISOString().slice(0, 10));
-  return past.length < 2 ? null : { o: outlook(bars, next), past, before: bars.at(-2)!.close };
+  return past.length < 2 ? null : { o: outlook(bars, next), g: guess(bars, next), past, before: bars.at(-2)!.close };
 }
 export async function fit(sql: Db, issuerId: string, instrumentId: string, now: Date) {
   const [r] = await sql<

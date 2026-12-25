@@ -15,14 +15,30 @@ export const Tag = ({ tone = "plain", children }: { tone?: Tone; children: React
 );
 export const StateTag = ({ state }: { state: string }) => <Tag tone={STATE[state]?.tone}>{STATE[state]?.label ?? state}</Tag>;
 export const StageTag = ({ stage }: { stage: string }) => <Tag tone={STAGE[stage]?.tone}>{STAGE[stage]?.label ?? stage}</Tag>;
-export const Section = ({ title, children, aside, id }: { title: string; children: ReactNode; aside?: ReactNode; id?: string }) => (
-  <section id={id} className="border-t pt-4" aria-label={title}>
-    <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+/** `about` says in one or two plain sentences what the section is for. */
+export const Section = ({ title, children, aside, id, about }: { title: string; children: ReactNode; aside?: ReactNode; id?: string; about?: ReactNode }) => (
+  <section id={id} className="scroll-mt-4 border-t pt-5" aria-label={title}>
+    <div className={`flex flex-wrap items-baseline justify-between gap-2 ${about ? "mb-1" : "mb-3"}`}>
       <h2>{title}</h2>
       {aside && <div className="text-sm text-soft">{aside}</div>}
     </div>
+    {about && <p className="mb-4 max-w-prose text-sm text-soft">{about}</p>}
     {children}
   </section>
+);
+/** Explains a chart or table to someone new to trading. */
+export const Guide = ({ title = "How to read this", items, open, side }: { title?: string; items: [string, ReactNode][]; open?: boolean; side?: boolean }) => (
+  <details open={open} className="note">
+    <summary className="font-semibold">{title}</summary>
+    <dl className={`mt-3 grid gap-x-8 gap-y-3 md:grid-cols-2 ${side ? "@5xl:grid-cols-1" : ""}`}>
+      {items.map(([k, v]) => (
+        <div key={k}>
+          <dt className="font-medium">{k}</dt>
+          <dd className="text-soft">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  </details>
 );
 export const Points = ({ items, tone, empty }: { items: string[]; tone: Tone; empty: string }) =>
   items.length ? (

@@ -163,7 +163,7 @@ export interface Series {
   points: { t: number; v: number }[];
 }
 const HUE = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
-export function Lines({ series, title, unit }: { series: Series[]; title: string; unit: "usd" | "pct" }) {
+export function Lines({ series, title, unit, half }: { series: Series[]; title: string; unit: "usd" | "pct"; half?: boolean }) {
   // Room for a signed percentage at the larger phone text size.
   const R = 88;
   const [at, setAt] = useState<number | null>(null),
@@ -203,7 +203,7 @@ export function Lines({ series, title, unit }: { series: Series[]; title: string
         viewBox={`0 0 ${W} ${H}`}
         role="img"
         aria-labelledby={id}
-        className="chart h-auto w-full touch-pan-y"
+        className={`chart h-auto w-full touch-pan-y ${half ? "chart-half" : ""}`}
         onPointerMove={(e) => {
           const b = ref.current!.getBoundingClientRect();
           setAt(Math.max(0, Math.min(ts.length - 1, Math.round(((((e.clientX - b.left) / b.width) * W - L) / (W - L - R)) * (ts.length - 1)))));

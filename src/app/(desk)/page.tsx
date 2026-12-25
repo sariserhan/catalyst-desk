@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { Lead, PaperPreview, Scores, story, Watch } from "@/components/card";
-import { PriceChart } from "@/components/charts";
+import { Forecast, reactionDay } from "@/components/forecast";
 import { dateTime, plainDay, usd, pct } from "@/components/format";
 import { Held } from "@/components/held";
 import { Facts, Section, StateTag } from "@/components/ui";
 import { etDate } from "@/domain/time";
 import { ready } from "@/server/db";
-import { appNow, card, cards, chart, lastVisit, position, quote, shell } from "@/server/queries";
+import { ahead, appNow, card, cards, lastVisit, position, quote, shell } from "@/server/queries";
 export default async function Today() {
   const sql = await ready(),
     now = await appNow(sql),
@@ -20,8 +20,8 @@ export default async function Today() {
       .filter((c, i, a) => a.findIndex((x) => x.symbol === c.symbol) === i)
       .slice(0, 2),
     qualifies = lead?.state === "paper_candidate";
-  const [points, upcoming, changes, hq] = await Promise.all([
-    lead ? chart(sql, lead.instrument_id, now, lead.first_public_at ?? lead.first_detected_at) : [],
+  const [daily, upcoming, changes, hq] = await Promise.all([
+    lead ? ahead(sql, lead.instrument_id, now) : null,
     sql`select c.title, c.on_date::text, c.binary_risk, i.symbol from desk.calendar_events c join desk.instruments i on i.issuer_id = c.issuer_id and i.valid_to is null where c.cancelled_at is null and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + 14 * 864e5))} order by c.on_date limit 5`,
     sql`select t.at, t.to_stage, e.id, e.title, i.symbol from desk.event_transitions t join desk.events e on e.id = t.event_id join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where t.at <= ${now} and t.at > ${since} and e.relation = 'direct' order by t.id desc limit 5`,
     held ? quote(sql, held.instrument_id, now) : null,
@@ -34,7 +34,12 @@ export default async function Today() {
           {sh.ok ? (
             <>
               <strong className="font-semibold">No setup qualifies right now.</strong> That is a normal result.{" "}
-              {lead ? "The closest lead is below." : "Nothing new is worth watching either."}
+              {lead
+                ? "No stock passes every rule, so there is nothing to buy, even for practice. The closest one is below."
+                : "Nothing new is worth watching either."}{" "}
+              <Link className="link" href="/learn">
+                New here? Start with Learn
+              </Link>
             </>
           ) : (
             <>
@@ -64,15 +69,14 @@ export default async function Today() {
               )}
             </Lead>
             <div className="mt-6">
-              <PriceChart
-                title={`${lead.symbol} price, 15-minute closes. Dashed line: price before the release`}
-                points={points}
-                baseline={lead.inputs.baseline?.price ?? null}
-                marks={[
-                  ...(lead.first_public_at ? [{ t: +lead.first_public_at, label: "Published", tone: "open" as const }] : []),
-                  { t: +lead.first_detected_at, label: "First seen", tone: "good" as const },
-                ]}
-              />
+              <Section title="The price, and a guess at the next five days">
+                <Forecast
+                  symbol={lead.symbol}
+                  data={daily}
+                  news={reactionDay(lead.first_public_at ?? lead.first_detected_at)}
+                  merger={lead.family === "merger"}
+                />
+              </Section>
             </div>
             <div className="mt-4 space-y-2">
               <details className="border-t pt-3">
@@ -95,7 +99,7 @@ export default async function Today() {
             </div>
           </div>
           <aside className="space-y-6">
-            <Section title="Alternatives">
+            <Section title="Alternatives" about="The next best stories, if the main one does not interest you.">
               {rest.length ? (
                 <ul className="space-y-4">
                   {rest.map((c) => (
@@ -117,7 +121,7 @@ export default async function Today() {
                 <p className="text-sm text-soft">None worth your time.</p>
               )}
             </Section>
-            <Section title={sinceVisit ? "Since your last visit" : "Last 24 hours"}>
+            <Section title={sinceVisit ? "Since your last visit" : "Last 24 hours"} about="Stories whose status changed, for example from rumor to confirmed.">
               {changes.length ? (
                 <ul className="space-y-2 text-sm">
                   {changes.map((c, i) => (
@@ -133,7 +137,7 @@ export default async function Today() {
                 <p className="text-sm text-soft">Nothing changed.</p>
               )}
             </Section>
-            <Section title="Coming up">
+            <Section title="Coming up" about="Known dates that could move a price sharply up or down.">
               {upcoming.length ? (
                 <ul className="space-y-2 text-sm">
                   {upcoming.map((u, i) => (
@@ -156,7 +160,7 @@ export default async function Today() {
       <p className="text-sm text-soft">
         {sh.ok} of {sh.total} sources have reported. {all.length} developments checked in the last five days.
         {lead
-          ? ` Prices for ${lead.symbol}: ${usd(lead.bid)} bid, ${usd(lead.ask)} ask. Volume ${lead.features.relVolume ? `${lead.features.relVolume.toFixed(1)}× usual` : "not comparable"}; SPY ${pct(lead.features.spy)} today.`
+          ? ` Prices for ${lead.symbol}: ${usd(lead.bid)} bid, ${usd(lead.ask)} ask. Volume ${lead.features.relVolume ? `${lead.features.relVolume.toFixed(1)}× usual` : "not comparable"}; the market (SPY) ${pct(lead.features.spy)} today.`
           : ""}
       </p>
     </div>
