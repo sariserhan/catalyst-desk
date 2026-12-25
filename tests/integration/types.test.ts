@@ -190,3 +190,10 @@ it("links a headline that says TSMC, but not everyday words that are also a comp
   // The parent is not credited with its subsidiary's news.
   expect(matchIssuers("Brookfield Renewable slips", [alias("brookfield")])[0]?.status).toBe("quarantined");
 });
+it("takes a ticker from $T, not from a formula or a swear word", () => {
+  const t = [{ issuerId: "att", kind: "symbol", norm: "t" }],
+    other = [{ issuerId: "nvda", kind: "symbol", norm: "nvda" }];
+  expect(["Buying $T today", "$T, $VZ up"].map((x) => matchIssuers(x, t).length)).toEqual([1, 1]);
+  expect(["off-shell $t\\bar{t}$ production", "at time $t the", "HOLY S#$T!!!"].map((x) => matchIssuers(x, t).length)).toEqual([0, 0, 0]);
+  expect(matchIssuers("loading up on $nvda", other)).toHaveLength(1);
+});

@@ -203,7 +203,7 @@ export async function relink(sql: Db, documentId: string, from: string | null, t
   });
 }
 /** Raise this when identity or extraction rules change, so stored documents are read again once. */
-export const MATCHING = 10;
+export const MATCHING = 11;
 /**
  * Reads recent news and posts again under the current matching rules. Nothing is deleted: a wrong link is marked rejected,
  * and an event left without support is superseded with the reason. Links made by the owner or by a filing are never touched.

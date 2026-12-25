@@ -164,7 +164,8 @@ const set = (it: Iterable<RegExpMatchArray>) => new Set([...it].map((m) => norm(
  */
 export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] = [], asWritten = false): Match[] {
   const text = asWritten ? withoutLinks(raw) : withoutLinks(raw.replace(CREDIT, " ")).replace(FORMER, " ").replace(ALUMNI, " "),
-    tags = set(text.matchAll(/(?<![\w$])\$([A-Za-z]{1,5}(?:\.[A-Za-z])?)(?![\w$]|\.\w)/g)),
+    // "$t" and "$t\bar" are formulas and "S#$T" is a swear word. None of them is AT&T.
+    tags = set(text.matchAll(/(?<![\w$#])\$([A-Z]|[A-Za-z]{2,5}|[A-Za-z]{1,5}\.[A-Za-z])(?![\w$\\]|\.\w)/g)),
     listed = set(text.matchAll(/\((?:NASDAQ|NYSE|Nasdaq)(?:GS|GM|CM)?\s*:\s*([A-Z.]{1,6})\)/g)),
     beside = set(text.matchAll(/\(([A-Z]{1,5}(?:\.[A-Z])?)\)/g)),
     filed = new Set(about.map(norm)),
