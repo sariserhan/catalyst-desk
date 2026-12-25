@@ -1,8 +1,10 @@
 import { shortDay } from "@/components/format";
 import { FUNDS, type Fund, type Summary, type Tile } from "@/domain/market";
 import { etDate } from "@/domain/time";
+import type { Economy } from "@/domain/economy";
+import { mergeResults, reaction, type Judged, type Result } from "@/domain/results";
 import type { Monthly, Now, Yields } from "@/providers/market";
-import type { Bets, FedTone, Flows, InsiderTotal, MarketMood, Post, Product, Together, TopStory } from "@/providers/sentisense";
+import type { Basket, Bets, FedTone, Flows, InsiderTotal, MarketMood, Post, Product, Quoted, Together, TopStory } from "@/providers/sentisense";
 import type { CongressTrade } from "@/domain/trades";
 import { cached, type Db } from "./db";
 import { LISTED, STORY, type Story } from "./talk";
@@ -21,7 +23,35 @@ export const largest = (sql: Db, n: number) =>
     () => sql`select i.symbol, c.name, c.sector, c.market_cap::float cap from desk.issuers c join lateral (${LISTED(sql, sql`c.id`)}) i on true
       where c.market_cap > 0 and c.kind <> 'fund' order by c.market_cap desc, i.symbol limit ${n}`,
   );
+/** Every symbol whose price the market pages show: the map first, then the two tables. Only listings this app knows, because one wrong name can fail a whole request. */
+export async function shown(sql: Db): Promise<string[]> {
+  const map = (await largest(sql, 100)).map((x) => x.symbol),
+    rows = await cached<{ symbol: string }[]>(
+      sql,
+      "shown",
+      () => sql`select distinct i.symbol from desk.settings s, jsonb_array_elements(s.value) x, desk.instruments i
+        where s.key in ('market:stocks','market:etfs') and i.symbol = x->>'symbol' and i.valid_to is null order by 1`,
+    );
+  return [...new Set([...map, ...rows.map((r) => r.symbol)])];
+}
 interface Kept {
+  "market:stocks": Quoted[];
+  "market:etfs": Basket[];
+  "results:sentisense": Result[];
+  "results:finnhub": Result[];
+  "economy:real": NonNullable<Economy["real"]>;
+  "economy:core": Monthly[];
+  "economy:factory": Monthly[];
+  "economy:jobs": Monthly[];
+  "economy:pay": Monthly[];
+  "economy:openings": Monthly[];
+  "economy:temps": Monthly[];
+  "economy:hours": Monthly[];
+  "economy:policy": NonNullable<Economy["fed"]>;
+  "economy:holdings": NonNullable<Economy["holdings"]>;
+  "economy:parked": NonNullable<Economy["parked"]>;
+  "economy:cash": NonNullable<Economy["cash"]>;
+  "economy:funds": NonNullable<Economy["funds"]>;
   "market:now": Now;
   "market:summary": Summary;
   "market:options": Bets;
@@ -118,7 +148,7 @@ export async function ticker(sql: Db, now: Date): Promise<{ day: string; list: T
   return {
     day: b.day,
     list: [
-      ...b.funds.filter((f) => f.group === "index").map((f) => ({ label: f.name, name: f.about, href: "/markets/funds", change: f.change, note: null })),
+      ...b.funds.filter((f) => f.group === "index").map((f) => ({ label: f.name, name: f.about, href: "/markets/etfs", change: f.change, note: null })),
       ...tiles.map((t) => ({
         label: t.symbol,
         name: t.name,
@@ -191,6 +221,48 @@ export const reports = (sql: Db, now: Date, days: number, perDay: number, least 
       where c.kind = 'earnings' and s.name !~* '\\mfund\\M' and coalesce(s.market_cap, 0) >= ${least} and c.cancelled_at is null and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + days * DAY))}) x
       where n <= ${perDay} order by on_date, n`,
   );
+export interface Out extends Judged {
+  cap: number | null;
+  move: number | null;
+  story: Story | null;
+  known: boolean;
+}
+/** Results of the last three weeks, the most valuable companies first within a day, with how the price answered. */
+export async function results(sql: Db, now: Date): Promise<Out[]> {
+  const l = await lists(sql, now, ["results:sentisense", "results:finnhub"]),
+    today = etDate(now),
+    list = mergeResults(l["results:sentisense"]?.value ?? [], l["results:finnhub"]?.value ?? []).filter((r) => r.date <= today);
+  if (!list.length) return [];
+  const symbols = [...new Set(list.map((r) => r.symbol))],
+    from = etDate(new Date(Date.parse(list.at(-1)!.date) - 7 * DAY)),
+    [company, caps, bars] = await Promise.all([
+      known(sql, now, symbols),
+      cached<{ symbol: string; cap: number }[]>(
+        sql,
+        "results:caps",
+        () =>
+          sql`select i.symbol, c.market_cap::float cap from desk.instruments i join desk.issuers c on c.id = i.issuer_id where i.valid_to is null and c.market_cap > 0 and i.symbol = any(${symbols}) order by 1`,
+      ),
+      cached<{ symbol: string; days: { day: string; close: number }[] }[]>(
+        sql,
+        "results:bars",
+        () => sql`select i.symbol, json_agg(json_build_object('day', b.session_date, 'close', b.close::float) order by b.session_date) days from desk.daily_bars b join desk.instruments i on i.id = b.instrument_id
+          where i.valid_to is null and i.symbol = any(${symbols}) and b.session_date >= ${from} and b.available_at <= ${now} and not b.imported and b.adjustment = 'split' group by 1 order by 1`,
+      ),
+    ]),
+    cap = new Map(caps.map((x) => [x.symbol, x.cap])),
+    closes = new Map(bars.map((x) => [x.symbol, x.days]));
+  return list
+    .map((r) => ({
+      ...r,
+      name: company.get(r.symbol)?.name ?? r.name,
+      known: company.has(r.symbol),
+      cap: cap.get(r.symbol) ?? null,
+      story: company.get(r.symbol)?.story ?? null,
+      move: reaction(r, closes.get(r.symbol) ?? []),
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.cap ?? 0) - (a.cap ?? 0));
+}
 export interface News {
   title: string;
   url: string | null;
@@ -219,3 +291,83 @@ export const fedNews = (sql: Db, now: Date) =>
   sql<
     { title: string; url: string | null; at: Date }[]
   >`select title, url, coalesce(published_at, available_at) at from desk.documents where source_id = 'feed:fed' and deleted_at is null and available_at <= ${now} order by 3 desc, id desc limit 8`;
+/** The stock table: SentiSense's list, with this app's own fresher prices laid over it. */
+export async function stocks(sql: Db, now: Date) {
+  const [l, p] = await Promise.all([lists(sql, now, ["market:stocks"]), lists(sql, now, ["market:now"])]),
+    list = l["market:stocks"],
+    live = p["market:now"];
+  if (!list) return null;
+  const symbols = list.value.map((x) => x.symbol),
+    [company, ids] = await Promise.all([
+      cached<{ symbol: string; name: string }[]>(
+        sql,
+        "stocks:names",
+        () => sql`select i.symbol, c.name from desk.instruments i join desk.issuers c on c.id = i.issuer_id
+          where i.valid_to is null and i.security_type in ('common','adr','unit','unknown') and i.symbol = any(${symbols}) order by 1`,
+      ),
+      cached<{ symbol: string; id: string; pinned: boolean }[]>(
+        sql,
+        "stocks:ids",
+        () => sql`select i.symbol, i.id, coalesce(w.pinned, false) pinned from desk.instruments i left join desk.watchlist w on w.instrument_id = i.id
+          where i.valid_to is null and i.security_type in ('common','adr','unit','unknown') and i.symbol = any(${symbols}) order by 1`,
+      ),
+    ]),
+    names = new Map(company.map((x) => [x.symbol, x.name])),
+    own = new Map(ids.map((x) => [x.symbol, x])),
+    // An older reading must not replace a newer one.
+    fresh = new Map(live && live.at >= new Date(+list.at - 6 * 3_600_000) ? live.value.list.map((x) => [x.symbol, x]) : []);
+  return {
+    at: list.at,
+    day: live?.value.day ?? etDate(list.at),
+    pricedAt: live?.at ?? list.at,
+    priced: list.value.filter((x) => fresh.has(x.symbol)).length,
+    rows: list.value.map((x) => {
+      const f = fresh.get(x.symbol);
+      return {
+        ...x,
+        name: names.get(x.symbol) ?? "",
+        id: own.get(x.symbol)?.id ?? null,
+        pinned: own.get(x.symbol)?.pinned ?? false,
+        price: f?.price ?? x.price,
+        change: f?.change ?? x.change,
+        volume: f?.volume ?? x.volume,
+      };
+    }),
+  };
+}
+export async function etfs(sql: Db, now: Date) {
+  const [l, p] = await Promise.all([lists(sql, now, ["market:etfs"]), lists(sql, now, ["market:now"])]),
+    list = l["market:etfs"],
+    live = p["market:now"];
+  if (!list) return null;
+  const fresh = new Map(live && live.at >= new Date(+list.at - 6 * 3_600_000) ? live.value.list.map((x) => [x.symbol, x]) : []);
+  return {
+    at: list.at,
+    rows: list.value.map((x) => {
+      const f = fresh.get(x.symbol);
+      return { ...x, price: f?.price ?? x.price, change: f?.change ?? x.change, volume: f?.volume ?? x.volume };
+    }),
+  };
+}
+const ECONOMY = {
+  "economy:rates": "rates",
+  "economy:real": "real",
+  "economy:prices": "prices",
+  "economy:core": "core",
+  "economy:factory": "factory",
+  "economy:jobless": "jobless",
+  "economy:jobs": "jobs",
+  "economy:pay": "pay",
+  "economy:openings": "openings",
+  "economy:temps": "temps",
+  "economy:hours": "hours",
+  "economy:policy": "fed",
+  "economy:holdings": "holdings",
+  "economy:parked": "parked",
+  "economy:cash": "cash",
+  "economy:funds": "funds",
+} as const satisfies Partial<Record<keyof Kept, keyof Economy>>;
+export async function economy(sql: Db, now: Date): Promise<Economy> {
+  const l = await lists(sql, now, Object.keys(ECONOMY) as (keyof typeof ECONOMY)[]);
+  return Object.fromEntries(Object.entries(ECONOMY).flatMap(([from, to]) => (l[from as keyof Lists] ? [[to, l[from as keyof Lists]!.value]] : [])));
+}

@@ -17,10 +17,11 @@ const ITEMS: Item[] = [
     icon: "M4 20V4M4 20h16M8 16v-4M12 16V8M16 16v-6",
     inside: [
       ["/markets", "Stocks"],
-      ["/markets/funds", "Funds"],
+      ["/markets/etfs", "ETFs"],
+      ["/markets/map", "Map"],
       ["/markets/options", "Options"],
       ["/markets/earnings", "Earnings"],
-      ["/markets/economy", "Economy"],
+      ["/markets/macro", "Macro"],
     ],
   },
   {

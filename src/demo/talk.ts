@@ -2,6 +2,7 @@ import { FUNDS } from "@/domain/market";
 import { addDays, etDate } from "@/domain/time";
 import type { CongressTrade } from "@/domain/trades";
 import type { InsiderTotal } from "@/providers/sentisense";
+import { GAUGES } from "@/domain/economy";
 import type { Db } from "@/server/db";
 import { companies, dailyBars, quotesAt, rng, SEED, sessions } from "./market";
 /** Invented talk for one simulated day. The first companies have stories; 25 and 26 are loud for no known reason. */
@@ -206,6 +207,83 @@ export async function demoTalk(sql: Db, at: Date) {
     }),
     "economy:prices": months.map((month, k) => ({ month, value: Math.round((330 - k * 0.75 + Math.sin(k / 3)) * 1000) / 1000 })),
     "economy:jobless": months.map((month, k) => ({ month, value: Math.round((4.1 + Math.sin(k / 4) * 0.3) * 10) / 10 })),
+    "economy:real": sessions.slice(day - 30, day).map((s, k) => ({ date: s.date, ten: Math.round((1.9 + Math.sin((day + k) / 9) * 0.2) * 100) / 100 })),
+    "economy:core": months.map((month, k) => ({ month, value: 330 - k * 0.8 })),
+    "economy:factory": months.map((month, k) => ({ month, value: 150 - k * 0.3 })),
+    "economy:jobs": months.map((month, k) => ({ month, value: 159_000 - k * 120 })),
+    "economy:pay": months.map((month, k) => ({ month, value: 37 - k * 0.11 })),
+    "economy:openings": months.map((month, k) => ({ month, value: 7400 + k * 60 })),
+    "economy:temps": months.map((month, k) => ({ month, value: 2500 + k * 2 })),
+    "economy:hours": months.map((month, k) => ({ month, value: 41.5 - (k % 12) * 0.01 })),
+    "economy:policy": sessions
+      .slice(Math.max(0, day - 140), day)
+      .toReversed()
+      .map((s, k) => ({ date: s.date, rate: k > 60 ? 4.33 : 4.08, low: k > 60 ? 4.25 : 4, high: k > 60 ? 4.5 : 4.25 })),
+    "economy:holdings": Array.from({ length: 20 }, (_, k) => ({ date: addDays(etDate(at), -2 - k * 7), value: 6200 + k * 4 })),
+    "economy:parked": sessions
+      .slice(day - 30, day)
+      .toReversed()
+      .map((s, k) => ({ date: s.date, value: 3 + (k % 5) })),
+    "economy:cash": sessions
+      .slice(day - 30, day)
+      .toReversed()
+      .map((s, k) => ({ date: s.date, value: 820 - k * 6 })),
+    "economy:funds": {
+      days: sessions.slice(day - 40, day).map((s) => s.date),
+      close: Object.fromEntries(
+        GAUGES.map((g, n) => [g, sessions.slice(day - 40, day).map((_, k) => Math.round((100 + k * (0.1 - (n % 4) * 0.06) + Math.sin(k + n)) * 100) / 100)]),
+      ),
+    },
+    "market:stocks": companies.slice(0, 70).map((c, k) => {
+      const p = live.find((x) => x.symbol === c.symbol),
+        price = p?.price ?? Math.round(c.price * 100) / 100,
+        scores = daily(c.i);
+      return {
+        symbol: c.symbol,
+        price,
+        change: p?.change ?? null,
+        cap: Math.round(9e11 / (k + 1)),
+        volume: Math.round(c.vol),
+        low: ((k * 13) % 90) / 100,
+        week: k % 17 === 16 ? null : mean(scores.slice(-7)),
+        month: k % 17 === 16 ? null : mean(scores),
+        thin: k % 9 === 8,
+        grade: k % 17 === 16 ? null : "ABCDF"[k % 5]!,
+        points: k % 17 === 16 ? null : 95 - (k % 5) * 18,
+        talk: 0.03 / (k + 1),
+        trend: Array.from({ length: 21 }, (_, n) => Math.round(price * (1 + Math.sin(n / 4 + k) * 0.05 + (n - 20) * 0.002 * ((k % 3) - 1)) * 100) / 100),
+      };
+    }),
+    "market:etfs": FUNDS.map((f, k) => ({
+      symbol: f.symbol,
+      name: `${f.name} Fund (simulated)`,
+      issuer: ["Example Funds", "Sample Trust"][k % 2]!,
+      kind: ["GLD", "SLV", "USO", "UUP"].includes(f.symbol) ? "Commodity" : "Equity",
+      follows: "A simulated list",
+      price: prices.find((x) => x.symbol === f.symbol)?.price ?? 100,
+      change: prices.find((x) => x.symbol === f.symbol)?.change ?? 0,
+      size: Math.round(6e11 / (k + 1)),
+      fee: 0.0003 + (k % 5) * 0.001,
+      upside: k % 6 === 5 ? null : 0.08 + (k % 7) / 100,
+      score: k % 6 === 5 ? null : ((k * 11) % 40) - 14,
+      covered: 0.9 + (k % 10) / 100,
+      volume: 4e7 / (k + 1),
+      holdings: 30 + k * 11,
+    })),
+    "results:sentisense": sessions
+      .slice(day - 7, day + 1)
+      .toReversed()
+      .flatMap((s, k) =>
+        [k * 2 + 4, k * 2 + 5].map((i, n) => ({
+          symbol: companies[i]!.symbol,
+          name: companies[i]!.name,
+          date: s.date,
+          when: n ? ("before" as const) : ("after" as const),
+          quarter: "Q2 2026",
+          expected: 1 + i / 10,
+          actual: Math.round((1 + i / 10) * [1.08, 0.91, 1.02, 1][(k + n) % 4]! * 100) / 100,
+        })),
+      ),
     "economy:fed": { week: addDays(etDate(at), -3), value: -0.21, mentions: 410 },
     "feed:x": posts("x"),
     "feed:reddit": posts("reddit"),

@@ -37,7 +37,11 @@ export const ALLOWED: Record<string, string[]> = {
     "/api/v1/options/overview",
     "/api/v1/indexes/fed-sentiment",
     "/api/v1/institutional/flows",
+    "/api/v1/screener/",
+    "/api/v1/calendar/earnings",
   ],
+  "markets.newyorkfed.org": ["/api/rates/unsecured/effr/", "/api/rp/reverserepo/propositions/", "/api/soma/summary.json"],
+  "api.fiscaldata.treasury.gov": ["/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance"],
   "home.treasury.gov": ["/resource-center/data-chart-center/interest-rates/pages/xml"],
   "api.bls.gov": ["/publicAPI/v1/timeseries/data/"],
   "finnhub.io": ["/api/v1/"],
@@ -54,6 +58,8 @@ export const ALLOWED: Record<string, string[]> = {
   "news.lockheedmartin.com": ["/news-releases"],
   "www.justice.gov": ["/news/rss"],
 };
+/** The only addresses that may be sent a question in the body. They search a list and change nothing. */
+const ASKED: [string, string][] = [["app.sentisense.ai", "/api/v1/screener/"]];
 /** `approved` holds exact feed addresses the owner added. They get the same HTTPS and private-address checks. */
 export function checkUrl(raw: string, approved: string[] = []): URL {
   let u: URL;
@@ -88,6 +94,8 @@ const agent = new Agent({ connect: { lookup: guardedLookup, timeout: 10_000 }, c
 
 export interface FetchOptions {
   headers?: Record<string, string>;
+  /** Sent as the body of a search. Every other request only reads. */
+  json?: unknown;
   maxBytes?: number;
   timeoutMs?: number;
   approved?: string[];
@@ -107,18 +115,26 @@ export const safeFetch: Fetcher = async (raw, o = {}) => {
   const signal = AbortSignal.timeout(o.timeoutMs ?? 20_000),
     max = o.maxBytes ?? 5_000_000,
     first = checkUrl(raw, o.approved);
+  if (o.json !== undefined && !ASKED.some(([h, p]) => first.hostname === h && first.pathname.startsWith(p)))
+    throw new ProviderError("blocked", "this address may only be read");
   let url = first;
   try {
     for (let hop = 0; hop < 4; hop++) {
       const res = await request(url, {
         dispatcher: o.dispatcher ?? agent,
         signal,
-        headers: { "user-agent": "catalyst-desk/0.1 (private research tool)", ...(url.host === first.host ? o.headers : {}) },
+        ...(o.json === undefined ? {} : { method: "POST" as const, body: JSON.stringify(o.json) }),
+        headers: {
+          "user-agent": "catalyst-desk/0.1 (private research tool)",
+          ...(o.json === undefined ? {} : { "content-type": "application/json" }),
+          ...(url.host === first.host ? o.headers : {}),
+        },
       });
       const headers = Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, String(v)]));
       const s = res.statusCode;
       if (s >= 300 && s < 400 && s !== 304) {
         await res.body.dump();
+        if (o.json !== undefined) throw new ProviderError("http", "a search was sent elsewhere");
         if (!headers.location) throw new ProviderError("malformed", "redirect without a destination");
         url = checkUrl(new URL(headers.location, url).href, o.approved);
         continue;

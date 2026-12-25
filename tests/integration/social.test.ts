@@ -4,7 +4,7 @@ import { etInstant } from "@/domain/time";
 import type { Fetcher } from "@/providers/http";
 import { lookupsLeft } from "@/runner/quota";
 import { tick } from "@/runner/tick";
-import { known, lists } from "@/server/market";
+import { etfs, known, lists, results, shown, stocks } from "@/server/market";
 import { talkPage, talkStock, tradesPage } from "@/server/talk";
 import type { Db } from "@/server/db";
 import { envSchema } from "@/server/env";
@@ -15,8 +15,30 @@ const NOW = etInstant("2026-12-22", 8, 5),
   SYMBOLS = Array.from({ length: 12 }, (_, i) => `TK${String.fromCharCode(65 + i)}`);
 let asked: string[] = [],
   broken = false;
+const reply = (value: unknown) => {
+  const body = JSON.stringify(value);
+  return { status: 200, body, bytes: body.length, headers: {}, notModified: false };
+};
 const fake: Fetcher = async (url) => {
   asked.push(url);
+  if (url.includes("calendar/earnings"))
+    return reply({
+      data: {
+        earnings: [
+          { ticker: "TKA", earningsDate: "2026-12-17", earningsTime: "after_close", estimatedEps: 1, actualEps: 1.1 },
+          { ticker: "TKB", earningsDate: "2026-12-30", estimatedEps: 1, actualEps: null },
+        ],
+      },
+    });
+  if (url.includes("/screener/etfs")) return reply({ results: [{ ticker: "FUND", name: "A Fund", currentPrice: 10, expenseRatio: 0.03 }] });
+  if (url.includes("/screener/"))
+    return reply({
+      results: [
+        { ticker: "TKA", currentPrice: 50, changePercent: 1.5, marketCap: 9e9, sentiSenseScore7D: 14.26, ratingLetter: "B", priceSparkline30D: [48, null, 50] },
+        { ticker: "GONE", currentPrice: null },
+        { ticker: "ELSE", currentPrice: 7 },
+      ],
+    });
   const at = Math.floor(+NOW / 1000),
     row = { ticker: "TKA", name: "Works", expectedMove1s5d: 0.05, pcVol: 0.4, unusualCount: 2, ivRank1y: 30 },
     flow = { ticker: "TKA", companyName: "Works", netSharesChange: 5, dollarFlowUsd: 500 },
@@ -149,7 +171,7 @@ it("asks SentiSense about unproven stories first, then pinned stocks, and never 
   expect(count("/sentiment")).toBe(3);
   broken = false;
   for (let h = 2; h < 11; h++) await run(new Date(+NOW + h * 3600_000), ["sentisense"]);
-  expect(symbolsAsked()).toHaveLength(12);
+  expect(symbolsAsked()).toHaveLength(7);
   expect([count("market-mood"), count("/stories"), count("sentiment-movers"), count("/documents/ticker/")]).toEqual([2, 4, 1, 2]);
   // The market's insider and Congress lists once, and one stock: the pinned one.
   expect(asked.filter((u) => /insider|politicians/.test(u)).map((u) => u.split("/v1/")[1]!.split("?")[0])).toEqual([
@@ -166,18 +188,24 @@ it("asks SentiSense about unproven stories first, then pinned stocks, and never 
   ).toEqual([3, 3, 1, 1, 2, 1, 1, 1, 1]);
   expect(count("flows?reportDate=2026-09-30")).toBe(1);
   // Forty on the busiest day, so 23 trading days stay under the cap of 950.
-  expect(asked).toHaveLength(2 + 4 + 1 + 2 + 12 + 5 + 8 + 2 + 4);
-  expect(await sql`select 1 from desk.attention where source_id = 'sentisense' and detail->>'usual' = '8'`).toHaveLength(12);
+  // First last week, to fill the page, and then the running one.
+  expect(asked.filter((u) => u.includes("calendar/earnings")).map((u) => u.split("?")[1])).toEqual([
+    "from=2026-12-14&to=2026-12-20",
+    "from=2026-12-21&to=2026-12-27",
+  ]);
+  expect(["/screener/execute", "/screener/etfs", "calendar/earnings"].map(count)).toEqual([2, 1, 2]);
+  expect(asked).toHaveLength(2 + 4 + 1 + 2 + 7 + 5 + 8 + 2 + 4 + 5);
+  expect(await sql`select 1 from desk.attention where source_id = 'sentisense' and detail->>'usual' = '8'`).toHaveLength(7);
 });
 it("shows the loudest stocks beside what was proven, and never more than the clock allows", async () => {
   const now = new Date(+NOW + 11 * 3600_000),
     page = await talkPage(sql, now);
-  expect(page.rows.loud).toHaveLength(12);
+  expect(page.rows.loud).toHaveLength(7);
   expect(page.rows.loud.every((r) => r.times === 5)).toBe(true);
   expect(page.mood).toMatchObject({ score: 61 });
   expect(page.stories!.list[0]!.title).toBe("TKA is everywhere");
   const stage = Object.fromEntries((await talkPage(sql, now)).rows.loud.map((r) => [r.symbol, r.story?.stage]));
-  expect([stage.TKA, stage.TKL, stage.TKB]).toEqual(["confirmed", "unverified", "confirmed"]);
+  expect(stage).toMatchObject({ TKK: "confirmed", TKL: "unverified" });
   const one = (await talkStock(sql, now, "TKL"))!;
   expect(one.stories).toHaveLength(1);
   expect(await talkStock(sql, now, "NOPE")).toBeNull();
@@ -199,6 +227,17 @@ it("keeps the new lists for the pages, and reads the slow ones once a week", asy
   expect((await known(sql, now, ["TKA", "NOPE"])).get("TKA")!.story!.stage).toBe("confirmed");
   expect(await lists(sql, new Date(+now + 11 * 86_400_000), ["market:summary"])).toEqual({});
   expect(await lists(sql, new Date(+NOW - 3600_000), ["market:summary"])).toEqual({});
+  // Our own names and prices are laid over the service's list, and a company we do not follow has no page to open.
+  await sql`insert into desk.settings values ('market:now', ${sql.json({ day: "2026-12-22", list: [{ symbol: "TKA", price: 51, change: 0.02 }] })}, ${now})`;
+  const table = (await stocks(sql, now))!;
+  expect(table.rows).toMatchObject([
+    { symbol: "TKA", name: "TKA Works", price: 51, change: 0.02, week: 14.3, grade: "B", pinned: false, trend: [48, 50] },
+    { symbol: "ELSE", name: "", id: null, price: 7, change: null },
+  ]);
+  expect(table.priced).toBe(1);
+  expect((await etfs(sql, now))!.rows).toMatchObject([{ symbol: "FUND", fee: 0.0003, price: 10 }]);
+  expect(await shown(sql)).toEqual(["TKA"]);
+  expect(await results(sql, now)).toMatchObject([{ symbol: "TKA", verdict: "Beat", by: expect.closeTo(0.1), move: null, known: true }]);
   await run(etInstant("2026-12-23", 11, 30), ["sentisense"]);
   expect([count("fed-sentiment"), count("/flows"), count("/options/")]).toEqual([0, 0, 1]);
 });

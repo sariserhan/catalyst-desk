@@ -150,7 +150,7 @@ export default async function Home() {
                   </ul>
                 </div>
               </div>
-              <More href="/markets">All stocks: what rose, what fell and why</More>
+              <More href="/markets/map">What rose, what fell and why</More>
             </>
           ) : (
             <Waiting when="Prices arrive every 15 minutes while the market is open." />
@@ -211,7 +211,7 @@ export default async function Home() {
         </Section>
         <Section title="How are other markets doing?" about="One fund stands in for each market.">
           {b ? <Funds list={b.funds.filter((f) => f.group === "other")} /> : <Waiting when="Prices arrive while the market is open." />}
-          <More href="/markets/funds">Industries, countries and what they mean</More>
+          <More href="/markets/etfs">Industries, countries and what they mean</More>
         </Section>
         <Section title="Where did the mood change?" about="This month’s average mood, then this week’s. Above 0 is hopeful.">
           {moves.length ? (
@@ -306,7 +306,7 @@ export default async function Home() {
           ) : (
             <Waiting when="These arrive a few times a day." />
           )}
-          <More href="/markets/economy">The economy explained</More>
+          <More href="/markets/macro">The economy explained</More>
         </Section>
         <Section title="Which products are in focus?" about="Fastest growing talk this week against last week.">
           {goods.length ? (

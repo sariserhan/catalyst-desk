@@ -66,11 +66,40 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   expect(await map.locator("svg:visible a rect").count()).toBeGreaterThan(80);
   await expect(page.getByRole("region", { name: "Who is suddenly talked about?" })).toContainText("No confirmed reason found");
   const menu = page.getByRole("navigation", { name: "Main" });
-  await expect(menu.getByRole("link", { name: "Economy" })).toHaveCount(0);
+  await expect(menu.getByRole("link", { name: "Macro" })).toHaveCount(0);
   await menu.getByRole("link", { name: "Markets" }).click();
+  // The stock table sorts, filters, remembers its columns and puts a stock on the watch list.
+  const table = page.getByRole("region", { name: "Stocks", exact: true }),
+    line = table.getByRole("row");
+  await expect(line).toHaveCount(51);
+  await table.getByRole("button", { name: "Price" }).click();
+  await expect(table.getByRole("columnheader", { name: "Price" })).toHaveAttribute("aria-sort", "descending");
+  await table.getByRole("button", { name: "Show 20 more" }).click();
+  await expect(line).toHaveCount(71);
+  await table.getByRole("searchbox").fill("zcab");
+  await expect(line).toHaveCount(1);
+  await table.getByRole("searchbox").fill("alder t");
+  await expect(line).toHaveCount(2);
+  await table.getByRole("button", { name: /^Watch / }).click();
+  await expect(table.getByRole("button", { name: /^Stop watching / })).toBeVisible();
+  await table.getByRole("button", { name: /^Stop watching / }).click();
+  await expect(table.getByRole("button", { name: /^Watch / })).toBeVisible();
+  await table.locator("summary", { hasText: "Columns" }).click();
+  await table.getByLabel("Volume").uncheck();
+  await expect(table.getByRole("columnheader", { name: "Volume" })).toHaveCount(0);
+  await page.reload();
+  await expect(table.getByRole("columnheader", { name: "Rating" })).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "Volume" })).toHaveCount(0);
+  await page.goto("/markets/map");
   await expect(page.getByRole("heading", { name: "Rose the most" })).toBeVisible();
-  await menu.getByRole("link", { name: "Economy" }).click();
-  await expect(menu.getByRole("link", { name: "Economy" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/markets/earnings");
+  await expect(page.getByText(/^Beat \+[78]\.\d%$/).first()).toBeVisible();
+  await expect(page.getByText(/^Miss −9\.\d%$/).first()).toBeVisible();
+  // The old address still works.
+  await page.goto("/markets/economy");
+  await expect(page).toHaveURL(/\/markets\/macro$/);
+  await expect(page.getByText(/^(Supportive|Neutral|Hostile) backdrop$/)).toBeVisible();
+  await expect(menu.getByRole("link", { name: "Macro" })).toHaveAttribute("aria-current", "page");
   await page.goto("/trades/congress");
   await expect(menu.getByRole("link", { name: "Congress" })).toHaveAttribute("aria-current", "page");
   await expect(menu.getByRole("link", { name: "Insiders" })).not.toHaveAttribute("aria-current", "page");
@@ -80,10 +109,11 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
       ["today", "/today"],
       ["stories", "/stories"],
       ["markets", "/markets"],
-      ["funds", "/markets/funds"],
+      ["map", "/markets/map"],
+      ["etfs", "/markets/etfs"],
       ["options", "/markets/options"],
       ["earnings", "/markets/earnings"],
-      ["economy", "/markets/economy"],
+      ["macro", "/markets/macro"],
       ["congress", "/trades/congress"],
       ["investors", "/investors"],
       ["products", "/products"],

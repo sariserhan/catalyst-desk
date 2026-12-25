@@ -3,7 +3,8 @@ import { THEMES } from "@/domain/themes";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { subjectsOf } from "@/domain/identity";
-import { etDate, etInstant, marketState, sessionFor, settledSession } from "@/domain/time";
+import { gatherResults, weekOf, type Result } from "@/domain/results";
+import { addDays, etDate, etInstant, marketState, sessionFor, settledSession } from "@/domain/time";
 import { applyBatch, ensureSessions } from "@/engine/apply";
 import { dueShadow, runCycle } from "@/engine/cycle";
 import { currentConfig } from "@/engine/evaluate";
@@ -21,6 +22,7 @@ import {
   boughtTogether,
   congress,
   fedTone,
+  fundTable,
   insiderTotals,
   insiderTrades,
   marketMood,
@@ -28,9 +30,11 @@ import {
   moodMovers,
   optionBets,
   placePosts,
+  published,
   posts,
   products,
   sentisense,
+  stockTable,
   topStories,
 } from "@/providers/sentisense";
 import { reportedQuarter } from "@/domain/market";
@@ -38,7 +42,7 @@ import { gather, type CongressTrade } from "@/domain/trades";
 import type { Adapter, Batch, Context, FeedRow, FocusRow } from "@/providers/types";
 import { cached, recordTransfer, type Db } from "@/server/db";
 import { rank } from "@/domain/talk";
-import { largest } from "@/server/market";
+import { shown } from "@/server/market";
 import { talk } from "@/server/talk";
 import type { Env } from "@/server/env";
 import { acquire, release } from "./lease";
@@ -156,15 +160,18 @@ const URGENT = (sql: Db) =>
   sql`e.stage in ('unverified','reported','disputed') desc, exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.pinned) desc, e.last_material_at desc`;
 /**
  * Weekday hours only, because the service updates four times each weekday. The cap is below the free plan's 1,000 a month.
- * 40 calls a weekday is at most 920 a month: 12 stocks, 2 lists of links to posts, insider and Congress trades for 1 single stock (2 calls), and 24 for the
+ * 40 calls a weekday is at most 920 a month: 7 stocks, 2 lists of links to posts, insider and Congress trades for 1 single stock (2 calls), and 29 for the
  * lists every page shares, counted below. The two weekly lists only cost a call on the day they are read.
  */
-const TALK = { cap: 950, stocks: 12, links: 2, owners: 1, perPass: 2, fromHour: 8, toHour: 20 };
+const TALK = { cap: 950, stocks: 7, links: 2, owners: 1, perPass: 2, fromHour: 8, toHour: 20 };
 /** The hours at which each list is read. */
 const LISTS = {
   mood: [8, 16],
   stories: [8, 11, 14, 17],
   movers: [8],
+  stocks: [9, 17],
+  etfs: [17],
+  results: [9, 17],
   summary: [10, 17],
   products: [10],
   options: [10],
@@ -272,6 +279,25 @@ async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<str
         const r = await marketSummary(ctx);
         total.bytes += r.bytes;
         await keep("market:summary", r.summary);
+      },
+      stocks: async () => {
+        const r = await stockTable(ctx);
+        total.bytes += r.bytes;
+        if (r.list.length) await keep("market:stocks", r.list);
+      },
+      etfs: async () => {
+        const r = await fundTable(ctx);
+        total.bytes += r.bytes;
+        if (r.list.length) await keep("market:etfs", r.list);
+      },
+      results: async () => {
+        // The free plan answers for the week the first day falls in. Friday's late reports are complete by Monday morning.
+        const [old] = await sql<{ value: Result[] }[]>`select value from desk.settings where key = 'results:sentisense'`,
+          monday = weekOf(day)[0]!,
+          back = !old || (day === monday && hour < 12),
+          r = await published(ctx, addDays(monday, back ? -7 : 0), addDays(monday, back ? -1 : 6));
+        total.bytes += r.bytes;
+        await keep("results:sentisense", gatherResults(old?.value ?? [], r.list, day));
       },
       products: async () => {
         const r = await products(ctx);
@@ -605,7 +631,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
                       : a.id === "alpaca_news"
                         ? inNews
                         : a.id === "alpaca_market"
-                          ? (await largest(sql, 100)).map((x) => x.symbol)
+                          ? await shown(sql)
                           : listed.map((l) => l.symbol),
                 ciks = [...new Set(common.flatMap((c) => c.cik ?? []))],
                 b = await a.run({ ...base, cursor: cursors.get(a.id) ?? {}, symbols: names, ciks });

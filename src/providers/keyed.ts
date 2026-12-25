@@ -1,3 +1,4 @@
+import { gatherResults, type Result } from "@/domain/results";
 import { z } from "zod";
 import { addDays, etDate, etInstant, settledSession } from "@/domain/time";
 import type { DocumentInput } from "@/engine/ingest";
@@ -666,7 +667,19 @@ const finnhub: Adapter = {
     return { documents: { finnhub: docs }, bytes, records: docs.length, cursor: { at: at + n } };
   },
 };
-const earningsSchema = z.object({ earningsCalendar: z.array(z.object({ symbol: z.string(), date: z.iso.date(), hour: z.string().nullish() })) });
+const earningsSchema = z.object({
+  earningsCalendar: z.array(
+    z.object({
+      symbol: z.string(),
+      date: z.iso.date(),
+      hour: z.string().nullish(),
+      quarter: z.number().nullish(),
+      year: z.number().nullish(),
+      epsEstimate: z.number().nullish(),
+      epsActual: z.number().nullish(),
+    }),
+  ),
+});
 /** An answer never holds more than this many rows, and nothing says when some were left out. */
 const EARNINGS_MAX = 1500;
 export const parseEarnings = (body: string): EarningsRow[] =>
@@ -675,16 +688,34 @@ export const parseEarnings = (body: string): EarningsRow[] =>
     date: e.date,
     when: e.hour === "bmo" ? "before" : e.hour === "amc" ? "after" : null,
   }));
+/** Reports already out, with both the expected and the real figure. */
+export const parseResults = (body: string): Result[] =>
+  parseJson(body, earningsSchema).earningsCalendar.flatMap((e) =>
+    e.epsActual == null || e.epsEstimate == null
+      ? []
+      : [
+          {
+            symbol: e.symbol,
+            name: "",
+            date: e.date,
+            when: e.hour === "bmo" ? ("before" as const) : e.hour === "amc" ? ("after" as const) : null,
+            quarter: e.quarter && e.year ? `Q${e.quarter} ${e.year}` : null,
+            expected: e.epsEstimate,
+            actual: e.epsActual,
+          },
+        ],
+  );
 const earnings: Adapter = {
   id: "finnhub_earnings",
   label: "Finnhub earnings dates",
   everyS: 43_200,
   priority: 2,
   needs: ["FINNHUB_API_KEY"],
-  coverage: "Expected earnings dates for the next 14 weeks. Some move before the company confirms them",
+  coverage: "Expected earnings dates for the next 14 weeks, and the results of the last two. Some dates move before the company confirms them",
   terms: "Personal use only. The free plan lists coming dates and one past month",
   async run(c) {
     const rows: EarningsRow[] = [],
+      results: Result[] = [],
       today = etDate(c.now);
     let bytes = 0;
     const read = async (from: string, days: number): Promise<void> => {
@@ -694,7 +725,7 @@ const earnings: Adapter = {
         }),
         got = parseEarnings(r.body);
       bytes += r.bytes;
-      if (got.length < EARNINGS_MAX) return void rows.push(...got);
+      if (got.length < EARNINGS_MAX) return void (rows.push(...got), results.push(...parseResults(r.body)));
       // Part of the list was cut off, so ask for shorter periods.
       if (days === 1) throw new ProviderError("malformed", "more earnings dates in one day than an answer can hold");
       const half = Math.ceil(days / 2);
@@ -704,7 +735,8 @@ const earnings: Adapter = {
     for (let d = 0; d < 98; d += 14) await read(addDays(today, d), 14);
     // Fourteen weeks without a single date is a fault, not news. Nothing is withdrawn because of it.
     if (!rows.length) throw new ProviderError("malformed", "the earnings calendar came back empty");
-    return { earnings: rows, bytes, records: rows.length };
+    for (const d of [14, 7]) await read(addDays(today, -d), 7);
+    return { earnings: rows, lists: results.length ? { "results:finnhub": gatherResults([], results, today) } : {}, bytes, records: rows.length };
   },
 };
 const profile2 = z.object({ currency: z.string().nullish(), marketCapitalization: z.number().nullish() });

@@ -81,7 +81,8 @@ it("asks for shorter periods when an answer is cut off, and never calls an empty
         : [];
   };
   expect((await run(NOW, ["finnhub_earnings"])).ran).toEqual({ finnhub_earnings: "ok" });
-  expect(asked).toHaveLength(9);
+  // Nine for the weeks to come and two for results already out.
+  expect(asked).toHaveLength(11);
   expect(asked.every((u) => !u.includes("token"))).toBe(true);
   // The date moved by a day, so only the new one stands.
   expect(await live()).toMatchObject([{ d: "2026-12-30", title: "Earnings report, before the market opens", projected: true }]);

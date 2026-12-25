@@ -39,6 +39,16 @@ describe("outbound guard", () => {
   it.each(["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "::ffff:192.168.1.1", "100.75.1.1", "fd00::1", "0.0.0.0"])("refuses address %s", (ip) =>
     expect(isPublicAddress(ip)).toBe(false),
   );
+  it("sends a question only to the search addresses, and never follows it elsewhere", async () => {
+    await expect(get({ json: { a: 1 } })).rejects.toMatchObject({ kind: "blocked", message: "this address may only be read" });
+    await expect(safeFetch("https://paper-api.alpaca.markets/v2/assets", { dispatcher: mock, json: {} })).rejects.toMatchObject({ kind: "blocked" });
+    const search = "https://app.sentisense.ai/api/v1/screener/execute",
+      pool = mock.get("https://app.sentisense.ai");
+    pool.intercept({ path: "/api/v1/screener/execute", method: "POST", body: '{"limit":1}' }).reply(200, "{}");
+    expect((await safeFetch(search, { dispatcher: mock, json: { limit: 1 } })).body).toBe("{}");
+    pool.intercept({ path: "/api/v1/screener/execute", method: "POST" }).reply(302, "", { headers: { location: "https://www.sec.gov/files/a" } });
+    await expect(safeFetch(search, { dispatcher: mock, json: { limit: 1 } })).rejects.toMatchObject({ kind: "http" });
+  });
   it("refuses a redirect off the approved list", async () => {
     reply(302, "", { location: "https://evil.example/" });
     await expect(get()).rejects.toMatchObject({ kind: "blocked" });

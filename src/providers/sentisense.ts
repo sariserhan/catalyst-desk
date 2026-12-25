@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Result } from "@/domain/results";
 import { kindOf, readSummary, type Summary } from "@/domain/market";
 import { actOf, runsIt, type Act, type CongressTrade } from "@/domain/trades";
 import { ProviderError, type Fetched } from "./http";
@@ -7,8 +8,8 @@ import type { Batch, Context } from "./types";
 /** Every call here costs one request of a monthly allowance. The caller must hold a quota reservation. */
 type C = Pick<Context, "fetch" | "env">;
 type Row = NonNullable<Batch["attention"]>[number];
-const ask = (c: C, path: string): Promise<Fetched> =>
-  c.fetch(`https://app.sentisense.ai${path}`, { headers: { "X-SentiSense-API-Key": c.env.SENTISENSE_API_KEY! } });
+const ask = (c: C, path: string, json?: unknown): Promise<Fetched> =>
+  c.fetch(`https://app.sentisense.ai${path}`, { headers: { "X-SentiSense-API-Key": c.env.SENTISENSE_API_KEY! }, ...(json ? { json } : {}) });
 const blank = { rank: null, upvotes: null, priorMentions: null, priorRank: null };
 const talk = z.object({
   data: z.object({
@@ -532,5 +533,168 @@ export async function placePosts(c: C, place: "X" | "REDDIT" | "SUBSTACK" | "YOU
         ];
       })
       .slice(0, 40),
+  };
+}
+
+const some = z.number().nullish(),
+  tidy = (x: number | null | undefined, digits: number) => (x == null || !Number.isFinite(x) ? null : +x.toFixed(digits)),
+  share = (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? null : +(x / 100).toFixed(5));
+/** One line of the stock table. Percentages are shares of one, and scores run from about -50 to 50. */
+export interface Quoted {
+  symbol: string;
+  price: number;
+  change: number | null;
+  cap: number | null;
+  volume: number | null;
+  /** Distance above the lowest price of the last year. */
+  low: number | null;
+  week: number | null;
+  month: number | null;
+  /** Fewer posts than the service wants for a steady score. */
+  thin: boolean;
+  grade: string | null;
+  points: number | null;
+  /** This stock's part of all the talk the service counts. */
+  talk: number | null;
+  trend: number[];
+}
+/** The 500 most valuable companies in one call, which is the most one answer may hold. */
+export async function stockTable(c: C): Promise<{ list: Quoted[]; bytes: number }> {
+  const r = await ask(c, "/api/v1/screener/execute", { plan: { universe: "STOCK", filters: [], sort: { fieldName: "MARKET_CAP", dir: "DESC" } }, limit: 500 }),
+    row = z.object({
+      ticker: z.string(),
+      currentPrice: some,
+      changePercent: some,
+      marketCap: some,
+      volume: some,
+      pctOff52wLow: some,
+      sentiSenseScore7D: some,
+      sentiSenseScore1M: some,
+      sentiSenseScore7DThinSample: z.boolean().nullish(),
+      ratingLetter: z.string().max(3).nullish(),
+      ratingScore: some,
+      socialDominance: some,
+      priceSparkline30D: z.array(z.number().nullable()).nullish(),
+    });
+  return {
+    bytes: r.bytes,
+    list: parseJson(r.body, z.object({ results: z.array(row) })).results.flatMap((x) =>
+      x.currentPrice
+        ? [
+            {
+              symbol: x.ticker,
+              price: x.currentPrice,
+              change: share(x.changePercent),
+              cap: tidy(x.marketCap, 0),
+              volume: tidy(x.volume, 0),
+              low: share(x.pctOff52wLow),
+              week: tidy(x.sentiSenseScore7D, 1),
+              month: tidy(x.sentiSenseScore1M, 1),
+              thin: x.sentiSenseScore7DThinSample === true,
+              grade: x.ratingLetter ?? null,
+              points: tidy(x.ratingScore, 0),
+              talk: tidy(x.socialDominance, 6),
+              trend: (x.priceSparkline30D ?? []).flatMap((v) => (v === null ? [] : [+v.toPrecision(5)])),
+            },
+          ]
+        : [],
+    ),
+  };
+}
+export interface Basket {
+  symbol: string;
+  name: string;
+  issuer: string;
+  kind: string;
+  follows: string;
+  price: number;
+  change: number | null;
+  /** All the money inside. */
+  size: number | null;
+  /** Yearly cost, as a share of what is invested. */
+  fee: number | null;
+  /** How far analysts think the companies inside could rise in a year. */
+  upside: number | null;
+  score: number | null;
+  covered: number | null;
+  volume: number | null;
+  holdings: number | null;
+}
+export async function fundTable(c: C): Promise<{ list: Basket[]; bytes: number }> {
+  const r = await ask(c, "/api/v1/screener/etfs/execute", {
+      plan: { universe: "ETF", filters: [], sort: { fieldName: "MARKET_CAP", dir: "DESC" } },
+      limit: 500,
+    }),
+    row = z.object({
+      ticker: z.string(),
+      name: z.string(),
+      issuer: z.string().nullish(),
+      assetClass: z.string().nullish(),
+      trackedIndex: z.string().nullish(),
+      currentPrice: some,
+      changePercent: some,
+      marketCap: some,
+      expenseRatio: some,
+      weightedAnalystUpside: some,
+      constituentsWeightedSentisense: some,
+      weightCoveredPct: some,
+      volume: some,
+      holdingsCount: some,
+    });
+  return {
+    bytes: r.bytes,
+    list: parseJson(r.body, z.object({ results: z.array(row) })).results.flatMap((x) =>
+      x.currentPrice
+        ? [
+            {
+              symbol: x.ticker,
+              name: plain(x.name, 80),
+              issuer: plain(x.issuer ?? "", 40),
+              kind: plain(x.assetClass ?? "", 30),
+              follows: plain(x.trackedIndex ?? "", 100),
+              price: x.currentPrice,
+              change: share(x.changePercent),
+              size: tidy(x.marketCap, 0),
+              fee: share(x.expenseRatio),
+              upside: share(x.weightedAnalystUpside),
+              score: tidy(x.constituentsWeightedSentisense, 1),
+              covered: share(x.weightCoveredPct),
+              volume: tidy(x.volume, 0),
+              holdings: tidy(x.holdingsCount, 0),
+            },
+          ]
+        : [],
+    ),
+  };
+}
+/** Results already published. The free plan answers only for the week, Monday to Sunday, that `from` falls in. */
+export async function published(c: C, from: string, to: string): Promise<{ list: Result[]; bytes: number }> {
+  const r = await ask(c, `/api/v1/calendar/earnings?from=${from}&to=${to}`),
+    row = z.object({
+      ticker: z.string(),
+      companyName: z.string().nullish(),
+      earningsDate: day,
+      earningsTime: z.string().nullish(),
+      fiscalQuarter: z.string().nullish(),
+      estimatedEps: some,
+      actualEps: some,
+    });
+  return {
+    bytes: r.bytes,
+    list: parseJson(r.body, z.object({ data: z.object({ earnings: z.array(row) }) })).data.earnings.flatMap((x) =>
+      x.actualEps == null || x.estimatedEps == null
+        ? []
+        : [
+            {
+              symbol: x.ticker,
+              name: plain(x.companyName ?? "", 80),
+              date: x.earningsDate,
+              when: x.earningsTime === "before_open" ? ("before" as const) : x.earningsTime === "after_close" ? ("after" as const) : null,
+              quarter: x.fiscalQuarter ? plain(x.fiscalQuarter, 12) : null,
+              expected: x.estimatedEps,
+              actual: x.actualEps,
+            },
+          ],
+    ),
   };
 }
