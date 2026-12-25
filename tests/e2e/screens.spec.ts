@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { signIn } from "./helpers";
 test("every screen fits, passes accessibility checks and is captured", async ({ page }, info) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signIn(page);
   const problems: string[] = [];
@@ -20,7 +20,7 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
       view = await page.evaluate(() => document.documentElement.clientWidth);
     expect(Math.abs(main.x + main.width - (view + 1152) / 2)).toBeLessThan(1);
   } else await expect(rail).toBeHidden();
-  await page.goto("/");
+  await page.goto("/today");
   const event = await page.getByRole("link", { name: "See the evidence" }).getAttribute("href");
   await page.goto(event!);
   await expect(page.getByText("thinks the $ZALD order is bigger")).toBeVisible();
@@ -59,9 +59,36 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   await page.goto("/trades");
   await expect(page.getByText("4 buyers")).toBeVisible();
   await expect(page.getByText(/made public 20 days later/).first()).toBeVisible();
+  // The home page leads to every section, and the menu opens the group a page belongs to.
+  await page.goto("/");
+  const map = page.getByRole("region", { name: "Where is the market moving?" });
+  await expect(map.getByRole("group", { name: /^Map of the largest/ })).toHaveCount(1);
+  expect(await map.locator("svg:visible a rect").count()).toBeGreaterThan(80);
+  await expect(page.getByRole("region", { name: "Who is suddenly talked about?" })).toContainText("No confirmed reason found");
+  const menu = page.getByRole("navigation", { name: "Main" });
+  await expect(menu.getByRole("link", { name: "Economy" })).toHaveCount(0);
+  await menu.getByRole("link", { name: "Markets" }).click();
+  await expect(page.getByRole("heading", { name: "Rose the most" })).toBeVisible();
+  await menu.getByRole("link", { name: "Economy" }).click();
+  await expect(menu.getByRole("link", { name: "Economy" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/trades/congress");
+  await expect(menu.getByRole("link", { name: "Congress" })).toHaveAttribute("aria-current", "page");
+  await expect(menu.getByRole("link", { name: "Insiders" })).not.toHaveAttribute("aria-current", "page");
   for (const scheme of ["light", "dark"] as const)
     for (const [name, path] of [
-      ["today", "/"],
+      ["home", "/"],
+      ["today", "/today"],
+      ["stories", "/stories"],
+      ["markets", "/markets"],
+      ["funds", "/markets/funds"],
+      ["options", "/markets/options"],
+      ["earnings", "/markets/earnings"],
+      ["economy", "/markets/economy"],
+      ["congress", "/trades/congress"],
+      ["investors", "/investors"],
+      ["products", "/products"],
+      ["feed-news", "/feeds/news"],
+      ["feed-x", "/feeds/x"],
       ["talk", "/talk"],
       ["talk-stock", loud!],
       ["insiders", "/trades"],
@@ -89,7 +116,7 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
             .map((n) => n.target.join(" "))
             .join(" | ")}`,
         );
-      if (scheme === "light" || name === "today")
+      if (scheme === "light" || name === "today" || name === "home")
         await page.screenshot({
           path: `${process.env.E2E_SHOTS ?? "test-results/shots"}/${name}-${info.project.name}${scheme === "dark" ? "-dark" : ""}.png`,
           fullPage: name !== "today" || info.project.name === "mobile",

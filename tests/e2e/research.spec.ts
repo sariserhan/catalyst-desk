@@ -57,7 +57,7 @@ test("an empty research desk is honest and usable without any key", async ({ pag
     );
   await page.getByRole("button", { name: "Import events" }).click();
   await expect(page.getByText("1 added as unverified leads")).toBeVisible();
-  await page.goto("/");
+  await page.goto("/today");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Watch EXMPL");
   await expect(page.getByText("<script>alert(1)</script>").first()).toBeVisible();
   await expect(page.getByText("Preview paper trade")).toHaveCount(0);

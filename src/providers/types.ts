@@ -124,6 +124,8 @@ export interface Batch {
   facts?: FactRow[];
   sessions?: SessionRow[];
   actions?: ActionRow[];
+  /** Short lists shown as they are, each replacing the one before it. They live among the settings, under these names. */
+  lists?: Record<string, unknown>;
   cursor?: Record<string, unknown>;
   bytes: number;
   records: number;
@@ -147,6 +149,8 @@ export interface Context {
   ciks: string[];
   /** Watched names, then eligible ones by dollar volume. */
   focus?: FocusRow[];
+  /** The focus, then everything else that may be large. Only the company values use it. */
+  sized?: FocusRow[];
   /** Every common-stock filer without an industry yet, focus first. */
   unprofiled?: string[];
   /** True when a headline clearly names a listed company. */

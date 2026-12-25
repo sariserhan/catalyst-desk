@@ -86,8 +86,14 @@ export default function Learn() {
       <Section title="Five minutes a day">
         <ol className="grid max-w-prose list-decimal gap-3 pl-5">
           <li>
-            Open{" "}
             <Link className="link" href="/">
+              Home
+            </Link>{" "}
+            shows the whole market at a glance. Look at the map: is most of it green or red? One stock rarely moves alone.
+          </li>
+          <li>
+            Open{" "}
+            <Link className="link" href="/today">
               Today
             </Link>{" "}
             and read the headline. On most days it says nothing qualifies. That is a good answer: waiting costs nothing.

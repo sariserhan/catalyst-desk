@@ -24,12 +24,12 @@ export default async function Desk({ children }: { children: React.ReactNode }) 
         Skip to content
       </a>
       <div className="lg:grid lg:grid-cols-[var(--rail)_minmax(0,1fr)]">
-        <div className="sticky top-0 hidden h-dvh flex-col border-r bg-canvas lg:flex">
+        <div className="sticky top-0 hidden h-dvh flex-col overflow-y-auto border-r bg-canvas lg:flex">
           <Link href="/" className="px-4 pt-4 pb-3 text-lg font-semibold tracking-tight">
             Catalyst Desk
           </Link>
           <Menu unread={s.unread} urgent={!!s.urgent} />
-          <div className="mt-4 flex min-h-0 flex-1 flex-col">
+          <div className="mt-4 flex min-h-48 flex-1 flex-col">
             <Stocks list={list} />
           </div>
         </div>

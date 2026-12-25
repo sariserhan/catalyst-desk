@@ -20,13 +20,13 @@ export interface TalkRow extends Talked {
   story: Story | null;
 }
 const DAY = 86_400_000;
-/** One share class stands for the company, so Alphabet is not listed four times. */
-const LISTED = (sql: Db, issuer: ReturnType<Db>) =>
-  sql`select i.id, i.symbol from desk.instruments i where i.issuer_id = ${issuer} and i.valid_to is null and i.security_type in ('common','adr') order by i.security_type = 'common' desc, length(i.symbol), i.symbol limit 1`;
-/** The best proven story of the last week. Only stories that were judged have a page to open. */
-const STORY = (sql: Db, now: Date, issuer: ReturnType<Db>) =>
+/** One share class stands for the company, so Alphabet is not listed four times. The directory does not say what kind of share Visa has, so “unknown” is shown too. That never makes a stock eligible. */
+export const LISTED = (sql: Db, issuer: ReturnType<Db>) =>
+  sql`select i.id, i.symbol from desk.instruments i where i.issuer_id = ${issuer} and i.valid_to is null and i.security_type in ('common','adr','unit','unknown') order by i.security_type = 'common' desc, length(i.symbol), i.symbol limit 1`;
+/** The best proven story of the last week. Routine ownership forms are genuine but explain nothing, so they are not offered as a reason. Only stories that were judged have a page to open. */
+export const STORY = (sql: Db, now: Date, issuer: ReturnType<Db>) =>
   sql`select json_build_object('id', e.id::text, 'title', e.title, 'stage', e.stage) story from desk.events e
-    where e.issuer_id = ${issuer} and e.relation = 'direct' and e.stage in ('confirmed','reported','unverified','disputed','denied') and e.first_detected_at <= ${now} and e.last_material_at > ${new Date(+now - 7 * DAY)}
+    where e.issuer_id = ${issuer} and e.relation = 'direct' and e.title !~* '^(form (3|4|5|144)|schedule 13[dg]/a)\\M' and e.stage in ('confirmed','reported','unverified','disputed','denied') and e.first_detected_at <= ${now} and e.last_material_at > ${new Date(+now - 7 * DAY)}
       and exists (select 1 from desk.decisions d where d.event_id = e.id and d.decided_at <= ${now})
     order by array_position(array['confirmed','reported','disputed','denied','unverified'], e.stage), e.last_material_at desc limit 1`;
 /** Everything counted recently, one row per company. */
@@ -60,16 +60,19 @@ export interface TalkPage {
   mood: MarketMood | null;
   stories: { at: string; list: TopStory[] } | null;
 }
+/** Companies whose mood this week is furthest from their own month. */
+export const moodMoves = (sql: Db, now: Date) =>
+  cached<Mover[]>(
+    sql,
+    "movers",
+    () => sql`select i.symbol, c.name, a.mentions, (a.detail->>'month')::int "month", (a.detail->>'week')::int week, e.story
+        from desk.attention a join desk.issuers c on c.id = a.issuer_id join lateral (${LISTED(sql, sql`c.id`)}) i on true left join lateral (${STORY(sql, now, sql`c.id`)}) e on true
+        where a.source_id = 'sentisense:movers' and a.at = (select max(at) from desk.attention where source_id = 'sentisense:movers' and at <= ${now} and at > ${new Date(+now - 5 * DAY)}) order by abs((a.detail->>'week')::int - (a.detail->>'month')::int) desc, i.symbol`,
+  );
 export async function talkPage(sql: Db, now: Date): Promise<TalkPage> {
   const [rows, movers, extra] = await Promise.all([
       talk(sql, now),
-      cached<Mover[]>(
-        sql,
-        "movers",
-        () => sql`select i.symbol, c.name, a.mentions, (a.detail->>'month')::int "month", (a.detail->>'week')::int week, e.story
-        from desk.attention a join desk.issuers c on c.id = a.issuer_id join lateral (${LISTED(sql, sql`c.id`)}) i on true left join lateral (${STORY(sql, now, sql`c.id`)}) e on true
-        where a.source_id = 'sentisense:movers' and a.at = (select max(at) from desk.attention where source_id = 'sentisense:movers' and at <= ${now} and at > ${new Date(+now - 5 * DAY)}) order by abs((a.detail->>'week')::int - (a.detail->>'month')::int) desc, i.symbol`,
-      ),
+      moodMoves(sql, now),
       sql<
         { key: string; value: unknown }[]
       >`select key, value from desk.settings where key in ('talk:mood','talk:stories') and updated_at <= ${now} and updated_at > ${new Date(+now - 5 * DAY)}`,
@@ -104,7 +107,7 @@ export async function talkStock(sql: Db, now: Date, symbol: string): Promise<Tal
   const [c] = await sql<
     { issuer_id: string; symbol: string; name: string }[]
   >`select s.id issuer_id, i.symbol, s.name from desk.instruments i join desk.issuers s on s.id = i.issuer_id
-    where i.symbol = ${symbol} and i.valid_to is null and i.security_type in ('common','adr') limit 1`;
+    where i.symbol = ${symbol} and i.valid_to is null and i.security_type in ('common','adr','unit','unknown') limit 1`;
   if (!c) return null;
   const [rows, links, stories, owners, papers] = await Promise.all([
       talk(sql, now),
@@ -162,7 +165,7 @@ export async function tradesPage(sql: Db, now: Date): Promise<TradesPage> {
       ? await sql<
           { symbol: string; name: string; story: Story | null }[]
         >`select i.symbol, c.name, e.story from desk.instruments i join desk.issuers c on c.id = i.issuer_id left join lateral (${STORY(sql, now, sql`c.id`)}) e on true
-          where i.valid_to is null and i.security_type in ('common','adr') and i.symbol = any(${symbols})`
+          where i.valid_to is null and i.security_type in ('common','adr','unit','unknown') and i.symbol = any(${symbols})`
       : [];
   return {
     buys,

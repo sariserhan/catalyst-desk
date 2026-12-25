@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { kindOf, readSummary, type Summary } from "@/domain/market";
 import { actOf, runsIt, type Act, type CongressTrade } from "@/domain/trades";
 import { ProviderError, type Fetched } from "./http";
 import { parseJson, plain, safeLink } from "./parse";
@@ -161,14 +162,20 @@ export interface TopStory {
   /** How many separate reports were grouped into this story. */
   size: number;
   at: string;
+  kind?: string | null;
 }
 export async function topStories(c: C): Promise<{ stories: TopStory[]; bytes: number }> {
-  const r = await ask(c, "/api/v1/documents/stories?limit=30&filterHours=36"),
+  const r = await ask(c, "/api/v1/documents/stories?limit=50&filterHours=48"),
     d = parseJson(
       r.body,
       z.array(
         z.object({
-          cluster: z.object({ title: z.string(), clusterSize: z.number().nullish(), averageSentiment: z.number().nullish() }),
+          cluster: z.object({
+            title: z.string(),
+            clusterSize: z.number().nullish(),
+            averageSentiment: z.number().nullish(),
+            primaryEventType: z.string().nullish(),
+          }),
           tickers: z.array(z.string()).nullish(),
           impactScore: z.number().nullish(),
           brokeAt: z.number(),
@@ -179,9 +186,10 @@ export async function topStories(c: C): Promise<{ stories: TopStory[]; bytes: nu
     bytes: r.bytes,
     stories: d
       .sort((a, b) => (b.impactScore ?? 0) - (a.impactScore ?? 0))
-      .slice(0, 12)
+      .slice(0, 40)
       .map((x) => ({
         title: plain(x.cluster.title, 240),
+        kind: kindOf(x.cluster.primaryEventType),
         symbols: (x.tickers ?? []).slice(0, 4),
         tone: x.cluster.averageSentiment ?? null,
         size: x.cluster.clusterSize ?? 1,
@@ -341,5 +349,188 @@ export async function insiderTrades(c: C, symbol: string): Promise<{ list: Insid
         on: x.transactionDate,
         told: x.filedDate,
       })),
+  };
+}
+
+export async function marketSummary(c: C): Promise<{ summary: Summary; bytes: number }> {
+  const r = await ask(c, "/api/v1/market-summary"),
+    d = parseJson(r.body, z.object({ lastUpdated: z.number(), headline: z.string(), expandedContent: z.string() }));
+  return { bytes: r.bytes, summary: readSummary(plain(d.headline, 500), d.expandedContent.slice(0, 20_000), new Date(d.lastUpdated).toISOString()) };
+}
+export interface Bet {
+  symbol: string;
+  name: string;
+  /** How far the price may move in five days, up or down, going by what options cost. */
+  move: number | null;
+  /** Bets on a fall for each bet on a rise. */
+  falls: number | null;
+  unusual: number;
+  /** 0 is the calmest this stock's options have been in a year, 100 the most nervous. */
+  nerves: number | null;
+}
+export interface Bets {
+  day: string;
+  falls: number | null;
+  nerves: number | null;
+  stocks: Bet[];
+  funds: Bet[];
+}
+/** The free plan shows 25 stocks and 25 funds. Only what a reader can follow without trading options is kept. */
+export async function optionBets(c: C): Promise<{ bets: Bets; bytes: number }> {
+  const r = await ask(c, "/api/v1/options/overview"),
+    row = z.object({
+      ticker: z.string(),
+      name: z.string().nullish(),
+      pcVol: z.number().nullish(),
+      ivRank1y: z.number().nullish(),
+      expectedMove1s5d: z.number().nullish(),
+      unusualCount: z.number().nullish(),
+    }),
+    d = parseJson(
+      r.body,
+      z.object({
+        data: z.object({ asOf: day, marketPcVol: z.number().nullish(), medianIvRank: z.number().nullish(), rows: z.array(row), etfRows: z.array(row) }),
+      }),
+    ).data,
+    bet = (x: z.infer<typeof row>): Bet => ({
+      symbol: x.ticker,
+      name: plain(x.name ?? "", 80),
+      move: x.expectedMove1s5d ?? null,
+      falls: x.pcVol ?? null,
+      unusual: x.unusualCount ?? 0,
+      nerves: x.ivRank1y == null ? null : Math.round(x.ivRank1y),
+    });
+  return {
+    bytes: r.bytes,
+    bets: {
+      day: d.asOf,
+      falls: d.marketPcVol ?? null,
+      nerves: d.medianIvRank == null ? null : Math.round(d.medianIvRank),
+      stocks: d.rows.slice(0, 25).map(bet),
+      funds: d.etfRows.slice(0, 25).map(bet),
+    },
+  };
+}
+export interface Product {
+  name: string;
+  symbol: string | null;
+  mentions: number;
+  growth: number | null;
+  tone: string | null;
+}
+export async function products(c: C): Promise<{ list: Product[]; bytes: number }> {
+  const r = await ask(c, "/api/v1/trackers/trending-products"),
+    d = parseJson(
+      r.body,
+      z.object({
+        data: z.object({ rows: z.array(z.object({ name: z.string(), metrics: z.array(z.object({ label: z.string(), value: z.unknown() })) })) }),
+      }),
+    ).data;
+  return {
+    bytes: r.bytes,
+    list: d.rows.slice(0, 40).flatMap((x) => {
+      const get = (label: string) => x.metrics.find((m) => m.label === label)?.value,
+        n = (label: string) => (typeof get(label) === "number" ? (get(label) as number) : null),
+        s = (label: string) => (typeof get(label) === "string" ? (get(label) as string) : null),
+        mentions = n("Mentions (7d)");
+      return mentions === null
+        ? []
+        : [{ name: plain(x.name, 80), symbol: s("Stock"), mentions: Math.round(mentions), growth: n("Mention growth (7d)"), tone: s("Tone") }];
+    }),
+  };
+}
+export interface FedTone {
+  week: string;
+  /** From -1, worried about the economy, to 1. */
+  value: number;
+  mentions: number;
+}
+export async function fedTone(c: C): Promise<{ tone: FedTone; bytes: number }> {
+  const r = await ask(c, "/api/v1/indexes/fed-sentiment"),
+    d = parseJson(r.body, z.object({ asOf: day, value: z.number(), totalMentions: z.number().nullish() }));
+  return { bytes: r.bytes, tone: { week: d.asOf, value: d.value, mentions: d.totalMentions ?? 0 } };
+}
+export interface Flow {
+  symbol: string;
+  name: string;
+  shares: number;
+  value: number;
+  /** Investors that did not own any before. */
+  fresh: number;
+  hedge: number;
+}
+export interface Flows {
+  quarter: string;
+  into: Flow[];
+  out: Flow[];
+}
+/** The free plan shows the five largest each way. */
+export async function bigInvestors(c: C, quarter: string): Promise<{ flows: Flows; bytes: number }> {
+  const r = await ask(c, `/api/v1/institutional/flows?reportDate=${quarter}`),
+    row = z.object({
+      ticker: z.string(),
+      companyName: z.string().nullish(),
+      netSharesChange: z.number(),
+      newPositions: z.number().nullish(),
+      hedgeFundNetChange: z.number().nullish(),
+      dollarFlowUsd: z.number(),
+    }),
+    d = parseJson(r.body, z.object({ data: z.object({ inflows: z.array(row), outflows: z.array(row) }) })).data,
+    flow = (x: z.infer<typeof row>): Flow => ({
+      symbol: x.ticker,
+      name: plain(x.companyName ?? "", 80),
+      shares: x.netSharesChange,
+      value: Math.round(x.dollarFlowUsd),
+      fresh: x.newPositions ?? 0,
+      hedge: x.hedgeFundNetChange ?? 0,
+    });
+  return { bytes: r.bytes, flows: { quarter, into: d.inflows.map(flow), out: d.outflows.map(flow) } };
+}
+export interface Post {
+  url: string;
+  by: string | null;
+  at: string;
+  tone: string | null;
+  symbols: string[];
+  topics: string[];
+}
+/**
+ * The newest links from one place that name a listed company. Each reading replaces the last, so no archive builds up.
+ * The service gives no text. On X the author is named only when it is a publication the service rates as reliable, never a private person.
+ */
+export async function placePosts(c: C, place: "X" | "REDDIT" | "SUBSTACK" | "YOUTUBE"): Promise<{ list: Post[]; bytes: number }> {
+  const r = await ask(c, `/api/v1/documents/source/${place}?sort=latest&hours=${place === "SUBSTACK" ? 72 : 24}&limit=150`),
+    entity = z.object({ ticker: z.string().nullish(), name: z.string().nullish(), entityType: z.string().nullish() }),
+    d = parseJson(
+      r.body,
+      z.object({
+        documents: z.array(
+          document
+            .omit({ sentiment: true })
+            .extend({ averageSentiment: z.number().nullish(), reliability: z.number().nullish(), sentiment: z.array(entity).nullish() }),
+        ),
+      }),
+    );
+  return {
+    bytes: r.bytes,
+    list: d.documents
+      .sort((a, b) => b.published - a.published)
+      .flatMap((x): Post[] => {
+        const url = safeLink(x.url),
+          symbols = [...new Set((x.sentiment ?? []).flatMap((s) => s.ticker ?? []))].slice(0, 4),
+          mean = x.averageSentiment;
+        if (!url || !symbols.length) return [];
+        return [
+          {
+            url,
+            by: !x.sourceName || (place === "X" && (x.reliability ?? 0) < 0.8) ? null : plain(x.sourceName, 60),
+            at: new Date(x.published * 1000).toISOString(),
+            tone: mean == null ? null : mean > 0.15 ? "positive" : mean < -0.15 ? "negative" : "neutral",
+            symbols,
+            topics: [...new Set((x.sentiment ?? []).flatMap((s) => (s.ticker || !s.name || s.entityType === "PERSON" ? [] : plain(s.name, 40))))].slice(0, 3),
+          },
+        ];
+      })
+      .slice(0, 40),
   };
 }

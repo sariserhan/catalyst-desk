@@ -11,6 +11,7 @@ test("the whole journey", async ({ page }) => {
     if (!r.url().startsWith(process.env.E2E_ORIGIN!) && !r.url().startsWith("data:")) errors.push(`outbound ${r.url()}`);
   });
   await signIn(page);
+  await page.getByRole("link", { name: "See today’s check" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("meets every rule");
   await page.getByRole("link", { name: "See the evidence" }).click();
   await expect(page.getByRole("heading", { name: "Evidence", exact: true })).toBeVisible();
@@ -23,7 +24,7 @@ test("the whole journey", async ({ page }) => {
   await page.getByPlaceholder("Name this search").fill("My defense leads");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("link", { name: "My defense leads" })).toBeVisible();
-  await page.goto("/");
+  await page.goto("/today");
   await page.getByRole("button", { name: "Watch", exact: true }).click();
   await expect(page.getByRole("button", { name: "Unpin" })).toBeVisible();
   await page.getByText("Preview paper trade").click();

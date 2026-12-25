@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { dateTime, shortDay } from "@/components/format";
+import { More } from "@/components/market";
 import { Credit } from "@/components/talk";
 import { CongressList, Filings, money } from "@/components/trades";
 import { Guide, Section, Tag } from "@/components/ui";
@@ -142,7 +143,8 @@ export default async function Trades() {
           about="The newest reports first. The free plan gives five a day, and this app keeps them for 90 days, so the list grows but is never complete."
           aside={`${p.congress.length} trade${p.congress.length === 1 ? "" : "s"}`}
         >
-          <CongressList list={p.congress.slice(0, 30)} names={p.company} />
+          <CongressList list={p.congress.slice(0, 6)} names={p.company} />
+          <More href="/trades/congress">All reports from Congress</More>
         </Section>
       )}
       <Section

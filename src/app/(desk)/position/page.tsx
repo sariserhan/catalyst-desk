@@ -120,7 +120,7 @@ export default async function Position() {
       ) : (
         <p>
           No open position. Paper cash: {usd(acct[0]?.cash)}.{" "}
-          <Link className="link" href="/">
+          <Link className="link" href="/today">
             See today&rsquo;s lead
           </Link>
         </p>

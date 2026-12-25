@@ -36,6 +36,13 @@
   --s2: #eb6834;
   --s3: #4a3aa7;
   --s4: #e87ba4;
+  --fall3: #ef9a86;
+  --fall2: #f5bcae;
+  --fall1: #fadfd8;
+  --still: #e6ebf2;
+  --rise1: #d3ede3;
+  --rise2: #a5dac6;
+  --rise3: #6cc2a3;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -58,6 +65,13 @@
     --s2: #d95926;
     --s3: #9085e9;
     --s4: #d55181;
+    --fall3: #8f3423;
+    --fall2: #6a2c22;
+    --fall1: #46241f;
+    --still: #252e3c;
+    --rise1: #16392f;
+    --rise2: #17533f;
+    --rise3: #1a7256;
   }
 }
 @layer base {

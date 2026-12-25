@@ -1,0 +1,183 @@
+import { FUNDS, type Fund, type Summary, type Tile } from "@/domain/market";
+import { etDate } from "@/domain/time";
+import type { Monthly, Now, Yields } from "@/providers/market";
+import type { Bets, FedTone, Flows, InsiderTotal, MarketMood, Post, Product, Together, TopStory } from "@/providers/sentisense";
+import type { CongressTrade } from "@/domain/trades";
+import { cached, type Db } from "./db";
+import { LISTED, STORY, type Story } from "./talk";
+const DAY = 86_400_000;
+export interface Large {
+  symbol: string;
+  name: string;
+  sector: string | null;
+  cap: number;
+}
+/** The most valuable companies, one share class each. */
+export const largest = (sql: Db, n: number) =>
+  cached<Large[]>(
+    sql,
+    `largest:${n}`,
+    () => sql`select i.symbol, c.name, c.sector, c.market_cap::float cap from desk.issuers c join lateral (${LISTED(sql, sql`c.id`)}) i on true
+      where c.market_cap > 0 and c.kind <> 'fund' order by c.market_cap desc, i.symbol limit ${n}`,
+  );
+interface Kept {
+  "market:now": Now;
+  "market:summary": Summary;
+  "market:options": Bets;
+  "market:products": Product[];
+  "market:flows": Flows;
+  "economy:rates": Yields[];
+  "economy:prices": Monthly[];
+  "economy:jobless": Monthly[];
+  "economy:fed": FedTone;
+  "talk:mood": MarketMood;
+  "talk:stories": { at: string; list: TopStory[] };
+  "trades:insiders": { buys: InsiderTotal[]; sells: InsiderTotal[] };
+  "trades:together": Together[];
+  "trades:congress": CongressTrade[];
+  "feed:x": Post[];
+  "feed:reddit": Post[];
+  "feed:substack": Post[];
+  "feed:youtube": Post[];
+}
+export type Lists = { [K in keyof Kept]?: { value: Kept[K]; at: Date } };
+/** The stored lists by name. One that has not been renewed for ten days is not shown. */
+export async function lists(sql: Db, now: Date, keys: (keyof Kept)[]): Promise<Lists> {
+  const rows = await cached<{ key: keyof Kept; value: never; updated_at: Date }[]>(
+    sql,
+    `lists:${keys.join()}`,
+    () =>
+      sql`select key, value, updated_at from desk.settings where key = any(${keys}) and updated_at <= ${now} and updated_at > ${new Date(+now - 10 * DAY)} order by key`,
+  );
+  return Object.fromEntries(rows.map((r) => [r.key, { value: r.value, at: r.updated_at }])) as Lists;
+}
+export type Known = Map<string, { name: string; story: Story | null }>;
+/** Company names, and this app's own finding for each. A symbol it does not follow is absent. */
+export async function known(sql: Db, now: Date, symbols: Iterable<string>): Promise<Known> {
+  const wanted = [...new Set(symbols)];
+  if (!wanted.length) return new Map();
+  const rows = await cached<{ symbol: string; name: string; story: Story | null }[]>(
+    sql,
+    `known:${wanted.join()}`,
+    () => sql`select i.symbol, c.name, e.story from desk.instruments i join desk.issuers c on c.id = i.issuer_id left join lateral (${STORY(sql, now, sql`c.id`)}) e on true
+      where i.valid_to is null and i.security_type in ('common','adr','unit','unknown') and i.symbol = any(${wanted}) order by i.symbol`,
+  );
+  return new Map(rows.map((r) => [r.symbol, { name: r.name, story: r.story }]));
+}
+export interface FundNow extends Fund {
+  price: number;
+  change: number;
+}
+export interface Board {
+  day: string;
+  at: Date;
+  tiles: Tile[];
+  funds: FundNow[];
+}
+export async function board(sql: Db, l: Lists): Promise<Board | null> {
+  const now = l["market:now"];
+  if (!now) return null;
+  const at = new Map(now.value.list.map((x) => [x.symbol, x])),
+    big = await largest(sql, 100);
+  return {
+    day: now.value.day,
+    at: now.at,
+    tiles: big.flatMap((c) => {
+      const x = at.get(c.symbol);
+      return x ? [{ symbol: c.symbol, name: c.name, group: c.sector ?? "Other", size: c.cap, change: x.change, price: x.price }] : [];
+    }),
+    funds: FUNDS.flatMap((f) => {
+      const x = at.get(f.symbol);
+      return x ? [{ ...f, price: x.price, change: x.change }] : [];
+    }),
+  };
+}
+export interface Moved {
+  symbol: string;
+  name: string;
+  price: number;
+  change: number;
+  /** Shares traded against a normal day. */
+  busy: number | null;
+  story: Story | null;
+}
+export interface Movers {
+  day: string;
+  up: Moved[];
+  down: Moved[];
+  busy: Moved[];
+  rose: number;
+  fell: number;
+  same: number;
+}
+/** The last finished day for every stock the app keeps prices for. These trade enough that a move is more than one odd order. */
+export async function dayMovers(sql: Db, now: Date): Promise<Movers | null> {
+  const [last] = await sql<
+    { day: string | null }[]
+  >`select max(session_date)::text "day" from desk.daily_bars where available_at <= ${now} and not imported and session_date <= ${etDate(now)}`;
+  if (!last?.day) return null;
+  const rows = await cached<(Omit<Moved, "story"> & { story: Story | null; rose: number; fell: number; same: number; list: string })[]>(
+    sql,
+    "day-movers",
+    () => sql`with b as (select instrument_id, session_date, close::float price, close::float / nullif(lag(close::float) over w, 0) - 1 change,
+          volume / nullif(avg(volume) over (partition by instrument_id order by session_date rows between 20 preceding and 1 preceding), 0) busy
+        from desk.daily_bars where session_date > ${last.day!}::date - 35 and session_date <= ${last.day!} and available_at <= ${now} and not imported and adjustment = 'split'
+        window w as (partition by instrument_id order by session_date)),
+      t as (select i.symbol, i.issuer_id, b.price, b.change, b.busy::float busy from b join desk.instruments i on i.id = b.instrument_id
+        where b.session_date = ${last.day!} and b.change is not null and not i.is_benchmark and i.valid_to is null and i.security_type in ('common','adr','unit','unknown')),
+      n as (select count(*) filter (where change > 0)::int rose, count(*) filter (where change < 0)::int fell, count(*) filter (where change = 0)::int same from t),
+      p as ((select *, 'up' list from t where change > 0 order by change desc, symbol limit 12) union all (select *, 'down' from t where change < 0 order by change, symbol limit 12)
+        union all (select *, 'busy' from t where busy >= 2 order by busy desc, symbol limit 12))
+      select p.symbol, c.name, p.price, p.change, p.busy, p.list, n.*, e.story from p join desk.issuers c on c.id = p.issuer_id cross join n left join lateral (${STORY(sql, now, sql`c.id`)}) e on true
+      order by p.list, case p.list when 'down' then p.change when 'up' then -p.change else -p.busy end, p.symbol`,
+  );
+  const of = (list: string): Moved[] => rows.filter((r) => r.list === list),
+    { rose = 0, fell = 0, same = 0 } = rows[0] ?? {};
+  return { day: last.day, up: of("up"), down: of("down"), busy: of("busy"), rose, fell, same };
+}
+export interface Report {
+  symbol: string;
+  name: string;
+  on_date: string;
+  title: string;
+  cap: number | null;
+}
+/** Dates on which companies are expected to publish results, the most valuable companies first within each day. */
+export const reports = (sql: Db, now: Date, days: number, perDay: number, least = 0) =>
+  cached<Report[]>(
+    sql,
+    `reports:${days}:${perDay}:${least}`,
+    () => sql`select symbol, name, on_date::text, title, cap from (select i.symbol, s.name, c.on_date, c.title, s.market_cap::float cap,
+        row_number() over (partition by c.on_date order by s.market_cap desc nulls last, i.symbol) n
+      from desk.calendar_events c join desk.issuers s on s.id = c.issuer_id join lateral (${LISTED(sql, sql`s.id`)}) i on true
+      where c.kind = 'earnings' and s.name !~* '\\mfund\\M' and coalesce(s.market_cap, 0) >= ${least} and c.cancelled_at is null and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + days * DAY))}) x
+      where n <= ${perDay} order by on_date, n`,
+  );
+export interface News {
+  title: string;
+  url: string | null;
+  source: string;
+  at: Date;
+  symbols: string[];
+  story: Story | null;
+}
+const NEWS = { news: ["accountable", "primary"], bluesky: ["social"] };
+/** Headlines this app collected itself, for companies it could name with certainty. Four each at most, or one company's results fill the page. */
+export const headlines = (sql: Db, now: Date, kind: keyof typeof NEWS, n = 60) =>
+  cached<News[]>(
+    sql,
+    `news:${kind}:${n}`,
+    () => sql`with every as (select x.id, x.title, x.url, x.available_at at, s.name source,
+          row_number() over (partition by (select min(m.issuer_id) from desk.document_issuers m where m.document_id = x.id and m.status = 'linked') order by x.available_at desc, x.id desc) n from desk.documents x join desk.sources s on s.id = x.source_id
+        where x.deleted_at is null and x.available_at <= ${now} and x.available_at > ${new Date(+now - 5 * DAY)} and s.tier = any(${NEWS[kind]}) and x.source_id not in ('hackernews','clinicaltrials','manual')
+          and coalesce(x.form_type, '') <> '4' and exists (select 1 from desk.document_issuers m where m.document_id = x.id and m.status = 'linked')),
+        d as (select * from every where n <= 4 order by at desc, id desc limit ${n})
+      select d.title, d.url, d.source, d.at, m.symbols, e.story from d
+      join lateral (select array_agg(symbol) symbols, min(issuer_id) first from (select i.symbol, m.issuer_id from desk.document_issuers m join lateral (${LISTED(sql, sql`m.issuer_id`)}) i on true
+        where m.document_id = d.id and m.status = 'linked' order by i.symbol limit 4) x) m on m.symbols is not null
+      left join lateral (${STORY(sql, now, sql`m.first`)}) e on true order by d.at desc, d.id desc`,
+  );
+export const fedNews = (sql: Db, now: Date) =>
+  sql<
+    { title: string; url: string | null; at: Date }[]
+  >`select title, url, coalesce(published_at, available_at) at from desk.documents where source_id = 'feed:fed' and deleted_at is null and available_at <= ${now} order by 3 desc, id desc limit 8`;

@@ -11,7 +11,7 @@ Checked against official pages and live responses on **2026-12-24**. This is a p
 | [Alpaca](https://docs.alpaca.markets/us/docs/about-market-data-api) †                        | Calendar, daily and 15-minute bars (all exchanges, at least 16 minutes old), quotes (IEX only), splits and dividends                                                   | Quotes each minute in market hours. Market screen once per session     | Bars. Quotes for 4 days                 | 100 calls a minute, 30 live symbols, two fixed hosts, no order routes |
 | [Finnhub](https://finnhub.io/docs/api) †                                                     | Market and company news, market value in US dollars, expected earnings dates                                                                                           | News rotates. Market value weekly. Earnings dates twice a day          | News 90 days                            | 30 calls a minute                                                     |
 | [Adanos](https://adanos.com/docs/rate-limits) †                                              | X and Reddit totals per ticker, up to three short extracts                                                                                                             | Two scans per session, plus a few checks a day, unproven stories first | Totals 60 days, extracts 30             | 240 calls per window (250 free)                                       |
-| [SentiSense](https://sentisense.ai/docs/api/) †                                              | Market mood, top story headlines, how much a stock is talked about, where and in what tone, 30 days of mood, links to posts, insider and Congress trades. No post text | 40 calls each trading day (22 of them stocks), 950 in 31 days          |
+| [SentiSense](https://sentisense.ai/docs/api/) †                                              | Market mood, top story headlines, how much a stock is talked about, where and in what tone, 30 days of mood, links to posts, insider and Congress trades. No post text | At most 40 calls each trading day (12 of them stocks), 950 in 31 days  |
 | [ApeWisdom](https://apewisdom.io/api/) †                                                     | Reddit mention counts                                                                                                                                                  | At most twice an hour                                                  | 60 days                                 | Rolling totals, shown only as a change in attention                   |
 | [Bluesky Jetstream](https://bsky.network/docs/jetstream/)                                    | Posts naming a tracked company beside market wording, plus accounts you choose                                                                                         | Live while the worker runs                                             | 30 days, removed when deleted at source | Unrelated posts are dropped before storage                            |
 | [Hacker News](https://github.com/HackerNews/API)                                             | New stories, and up to 10 replies when a story names a listed company                                                                                                  | Every 5 minutes                                                        | 30 days                                 |                                                                       |
@@ -27,6 +27,29 @@ Checked against official pages and live responses on **2026-12-24**. This is a p
 - "Real news found" means this app holds a confirmed story about the company from the last seven days. It does not prove that the story caused the talk.
 - Talk, mood and outside headlines never change a score, a story's status or a trading rule.
 - SentiSense allows personal research and use inside an application that earns no money. Its [API terms](https://sentisense.ai/agreement/api-terms/) forbid building a competing product that replicates its core, and showing its data in a paid product needs a license. Read them again before anyone else gets access.
+
+## Home, Stories, Markets and Feeds
+
+These pages show the whole market. Nothing on them changes a score or a trading rule. Their lists are stored as they are among the settings, each replacing the one before it, and are hidden after ten days without a new one.
+
+| Shown                                           | Source                                                                                              | Read                                                   |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Map of the 100 largest companies, 28 funds      | Alpaca snapshots of all exchanges, 15 minutes late                                                  | Every 15 minutes in market hours, once after the close |
+| Biggest moves and heavy trading                 | This app's own daily prices                                                                         | Worked out when the page opens                         |
+| Interest rates                                  | [US Treasury](https://home.treasury.gov/treasury-daily-interest-rate-xml-feed), no key              | Every 6 hours                                          |
+| Consumer prices, unemployment                   | [Bureau of Labor Statistics](https://www.bls.gov/developers/) public API, no key, 25 requests a day | Every 12 hours                                         |
+| Results dates                                   | Finnhub calendar                                                                                    | As before                                              |
+| Stories                                         | SentiSense, 40 kept                                                                                 | 4 times a day                                          |
+| Market summary                                  | SentiSense, written by its computer and not checked here                                            | 2 times a day                                          |
+| X and Reddit links                              | SentiSense, 40 newest that name a company, no text                                                  | 3 times a day                                          |
+| Substack and YouTube links, products, options   | SentiSense                                                                                          | Once a day                                             |
+| Large investors, tone about the Federal Reserve | SentiSense, five largest flows each way                                                             | Once a week                                            |
+| News and Bluesky feeds                          | This app's own documents, at most four per company                                                  | As they arrive                                         |
+
+- The map needs a company's value. Finnhub gives it in dollars only for some foreign companies, and the app never works one out, so a few large foreign names are missing.
+- On X an author is named only when SentiSense rates the account as a reliable publication. Private people are not named.
+- Options are shown to read the mood. The app never trades them.
+- Form 3, 4, 5 and 144 filings and changed ownership schedules are genuine, but they do not explain a price move, so they are never offered as the reason for one.
 
 ## The Insiders page
 

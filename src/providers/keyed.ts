@@ -334,7 +334,7 @@ const secAdapter: Adapter = {
 };
 // --- Alpaca market data, paper account, read-only ---
 const alpacaPace = new Throttle(100, 60_000);
-const alpaca = async (c: Context, url: string) => {
+export const alpaca = async (c: Pick<Context, "fetch" | "env">, url: string) => {
   await alpacaPace.take();
   return c.fetch(url, { headers: { "APCA-API-KEY-ID": c.env.ALPACA_API_KEY_ID!, "APCA-API-SECRET-KEY": c.env.ALPACA_API_SECRET_KEY! }, maxBytes: 12_000_000 });
 };
@@ -446,7 +446,7 @@ export function parseActions(body: string): { rows: ActionRow[]; next: string | 
     ],
   };
 }
-const alpacaKeys: Adapter["needs"] = ["ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY"];
+export const alpacaKeys: Adapter["needs"] = ["ALPACA_API_KEY_ID", "ALPACA_API_SECRET_KEY"];
 const daily: Adapter = {
   id: "alpaca_daily",
   label: "Alpaca daily history",
@@ -723,7 +723,7 @@ const marketCaps: Adapter = {
   async run(c) {
     const day = etDate(c.now),
       old = etDate(new Date(+c.now - CAP_MAX_AGE_DAYS * 86_400_000)),
-      todo = (c.focus ?? []).filter((f) => !f.capAsOf || f.capAsOf <= old).slice(0, 12),
+      todo = (c.sized ?? c.focus ?? []).filter((f) => !f.capAsOf || f.capAsOf <= old).slice(0, 12),
       caps: NonNullable<Batch["caps"]> = [];
     let bytes = 0;
     for (const f of todo) {

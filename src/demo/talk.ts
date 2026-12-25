@@ -1,8 +1,9 @@
-import { etDate } from "@/domain/time";
+import { FUNDS } from "@/domain/market";
+import { addDays, etDate } from "@/domain/time";
 import type { CongressTrade } from "@/domain/trades";
 import type { InsiderTotal } from "@/providers/sentisense";
 import type { Db } from "@/server/db";
-import { companies, rng, SEED, sessions } from "./market";
+import { companies, dailyBars, quotesAt, rng, SEED, sessions } from "./market";
 /** Invented talk for one simulated day. The first companies have stories; 25 and 26 are loud for no known reason. */
 const LOUD: Record<number, number> = { 0: 4.2, 2: 2.6, 25: 3.3, 26: 6.1, 27: 1.9 },
   PLACES = ["News", "Reddit", "X", "YouTube"];
@@ -124,10 +125,92 @@ export async function demoTalk(sql: Db, at: Date) {
         symbols: [companies[i]!.symbol],
         tone: [0.6, 0.4, -0.5, 0][k]!,
         size: 5 - k,
+        kind: ["Product", "Contract", "Court or law", null][k]!,
         at: new Date(+at - (k + 1) * 3_600_000).toISOString(),
       })),
     };
+  // The same simulated prices the charts use. Funds the simulation does not trade get a small invented move.
+  const old = new Map(dailyBars(sessions[day - 1]!.date, sessions[day - 1]!.closeAt).map((b) => [b.symbol, b.close])),
+    live = quotesAt(at).map((q) => ({ symbol: q.symbol, price: Math.round(q.last! * 100) / 100, change: q.last! / (old.get(q.symbol) ?? q.last!) - 1 })),
+    traded = new Set(live.map((x) => x.symbol)),
+    prices = [
+      ...live,
+      ...FUNDS.flatMap((f, k) => {
+        const r = rng(SEED + day * 41 + k);
+        return traded.has(f.symbol) ? [] : [{ symbol: f.symbol, price: Math.round((40 + r() * 300) * 100) / 100, change: (r() - 0.48) * 0.03 }];
+      }),
+    ],
+    months = Array.from({ length: 30 }, (_, k) => new Date(Date.UTC(2026, 7 - k, 1)).toISOString().slice(0, 7)),
+    posts = (place: string) =>
+      Array.from({ length: 14 }, (_, k) => {
+        const c = companies[[26, 0, 25, 2, 26, 7, 12][k % 7]!]!;
+        return {
+          url: `https://sim.example/${place}/${k + 1}`,
+          by: place === "x" ? null : `Simulated ${["Weekly", "Notes", "Channel"][k % 3]}`,
+          at: new Date(+at - (k + 1) * 11 * 60_000).toISOString(),
+          tone: ["positive", "neutral", "negative"][k % 3]!,
+          symbols: k % 4 ? [c.symbol] : [c.symbol, companies[(c.i + 9) % 40]!.symbol],
+          topics: k % 2 ? [] : ["Simulated topic"],
+        };
+      }),
+    bet = (symbol: string, name: string, k: number) => ({
+      symbol,
+      name,
+      move: 0.02 + ((k * 7) % 11) / 100,
+      falls: [0.3, 0.9, 2.4][k % 3]!,
+      unusual: k % 4,
+      nerves: (k * 23) % 100,
+    }),
+    flow = (i: number, value: number) => ({
+      symbol: companies[i]!.symbol,
+      name: companies[i]!.name,
+      shares: Math.round(value / 100),
+      value,
+      fresh: value > 0 ? 40 + i : 0,
+      hedge: -Math.round(value / 900),
+    });
   for (const [key, value] of Object.entries({
+    ...(live.length ? { "market:now": { day: etDate(at), list: prices } } : {}),
+    "market:summary": {
+      headline: "Simulated shares drifted higher in quiet trading, with small companies ahead of large ones.",
+      at: at.toISOString(),
+      parts: [
+        { title: "Market Overview", lines: ["Most simulated industries rose a little. Nothing here describes a real market."] },
+        { title: "What It Means", lines: ["The tone was calm. Few buyers were in a hurry, and few sellers either."] },
+        { title: "The Week Ahead", lines: ["Tuesday: a simulated report on prices.", "Thursday: a simulated speech by the central bank."] },
+      ],
+      sources: [{ url: "https://sim.example/summary", host: "sim.example" }],
+    },
+    "market:options": {
+      day: etDate(at),
+      falls: 0.62,
+      nerves: 24,
+      stocks: [26, 0, 2, 25, 7, 12, 30, 41].map((i, k) => bet(companies[i]!.symbol, companies[i]!.name, k)),
+      funds: FUNDS.slice(0, 6).map((f, k) => bet(f.symbol, f.name, k + 3)),
+    },
+    "market:products": ["Pocket Drone", "Quiet Kettle", "Solar Tent", "Paper Phone", "Night Lamp", "Trail Bike", "Tiny Printer"].map((name, k) => ({
+      name,
+      symbol: k % 3 === 2 ? null : companies[k * 5]!.symbol,
+      mentions: 900 - k * 90,
+      growth: 0.62 - k * 0.17,
+      tone: tone([20, 0, -20][k % 3]!),
+    })),
+    "market:flows": {
+      quarter: "2026-06-30",
+      into: [3, 9, 14, 0, 21].map((i, k) => flow(i, 9e9 - k * 1.4e9)),
+      out: [5, 11, 2].map((i, k) => flow(i, -6e9 + k * 1.1e9)),
+    },
+    "economy:rates": sessions.slice(day - 30, day).map((s, k) => {
+      const ten = 4.2 + Math.sin((day + k) / 9) * 0.25;
+      return { date: s.date, short: 4.1, two: Math.round((ten - 0.2) * 100) / 100, ten: Math.round(ten * 100) / 100 };
+    }),
+    "economy:prices": months.map((month, k) => ({ month, value: Math.round((330 - k * 0.75 + Math.sin(k / 3)) * 1000) / 1000 })),
+    "economy:jobless": months.map((month, k) => ({ month, value: Math.round((4.1 + Math.sin(k / 4) * 0.3) * 10) / 10 })),
+    "economy:fed": { week: addDays(etDate(at), -3), value: -0.21, mentions: 410 },
+    "feed:x": posts("x"),
+    "feed:reddit": posts("reddit"),
+    "feed:substack": posts("substack"),
+    "feed:youtube": posts("youtube"),
     "talk:mood": mood,
     "talk:stories": stories,
     "trades:insiders": { buys: [total(26, 4.2e6, 1, false), total(0, 6.1e5, 2, true)], sells: [total(3, 2.4e7, 3, true)] },

@@ -22,13 +22,14 @@ test("a copied cookie dies at sign-out and forged posts are refused", async ({ p
   const origin = process.env.E2E_ORIGIN!,
     copy = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: { cookie: `${c.name}=${c.value}` } });
   expect((await copy.get("/api/live")).status()).toBe(200);
+  await page.goto("/today");
   const action = page.waitForRequest((r) => r.method() === "POST" && Boolean(r.headers()["next-action"]));
   await page.getByRole("button", { name: "Watch", exact: true }).click();
   const sent = await action;
   await expect(page.getByRole("button", { name: "Unpin" })).toBeVisible();
   await page.getByRole("button", { name: "Unpin" }).click();
   await expect(page.getByRole("button", { name: "Watch", exact: true })).toBeVisible();
-  const forged = await copy.post("/", {
+  const forged = await copy.post("/today", {
     headers: {
       ...Object.fromEntries(Object.entries(sent.headers()).filter(([k]) => !["cookie", "content-length", "host"].includes(k))),
       origin: "https://evil.example",

@@ -15,17 +15,36 @@ import { liveSymbols } from "@/engine/watchlist";
 import { ProviderError, safeFetch, type Fetcher } from "@/providers/http";
 import { adanos, KEYED_ADAPTERS } from "@/providers/keyed";
 import { FEEDS, PUBLIC_ADAPTERS } from "@/providers/public";
-import { boughtTogether, congress, insiderTotals, insiderTrades, marketMood, moodMovers, posts, sentisense, topStories } from "@/providers/sentisense";
+import { MARKET_ADAPTERS } from "@/providers/market";
+import {
+  bigInvestors,
+  boughtTogether,
+  congress,
+  fedTone,
+  insiderTotals,
+  insiderTrades,
+  marketMood,
+  marketSummary,
+  moodMovers,
+  optionBets,
+  placePosts,
+  posts,
+  products,
+  sentisense,
+  topStories,
+} from "@/providers/sentisense";
+import { reportedQuarter } from "@/domain/market";
 import { gather, type CongressTrade } from "@/domain/trades";
 import type { Adapter, Batch, Context, FeedRow, FocusRow } from "@/providers/types";
 import { cached, recordTransfer, type Db } from "@/server/db";
 import { rank } from "@/domain/talk";
+import { largest } from "@/server/market";
 import { talk } from "@/server/talk";
 import type { Env } from "@/server/env";
 import { acquire, release } from "./lease";
 import { lookupsLeft, reserve, scansRemaining, settle } from "./quota";
 
-export const ADAPTERS: Adapter[] = [...PUBLIC_ADAPTERS, ...KEYED_ADAPTERS].sort((a, b) => a.priority - b.priority);
+export const ADAPTERS: Adapter[] = [...PUBLIC_ADAPTERS, ...KEYED_ADAPTERS, ...MARKET_ADAPTERS].sort((a, b) => a.priority - b.priority);
 export const HOLDER = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
 export interface TickOptions {
   now: Date;
@@ -81,7 +100,7 @@ export async function registerSources(sql: Db) {
     })),
   ];
   await sql`insert into desk.sources ${sql(rows)} on conflict (id) do nothing`;
-  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "Market mood, top stories, and how much 22 stocks a day are talked about, insider and Congress trades" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
+  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "Market mood and summary, top stories, newest posts, insider and Congress trades, and how much 12 stocks a day are talked about" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do update set coverage = excluded.coverage where connectors.coverage is distinct from excluded.coverage`;
 }
 /** Backoff doubles from one minute to six hours, with jitter, and never undercuts Retry-After. */
 export function backoffS(failures: number, retryAfterS = 0, random = Math.random()): number {
@@ -137,25 +156,31 @@ const URGENT = (sql: Db) =>
   sql`e.stage in ('unverified','reported','disputed') desc, exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.pinned) desc, e.last_material_at desc`;
 /**
  * Weekday hours only, because the service updates four times each weekday. The cap is below the free plan's 1,000 a month.
- * 40 calls a weekday is at most 920 a month: 22 stocks, 4 lists of links to posts, 4 rounds of top stories, 2 of the market's mood, 1 of mood changes,
- * 3 lists of insider and Congress trades, and those trades for 2 single stocks (2 calls each).
+ * 40 calls a weekday is at most 920 a month: 12 stocks, 2 lists of links to posts, insider and Congress trades for 1 single stock (2 calls), and 24 for the
+ * lists every page shares, counted below. The two weekly lists only cost a call on the day they are read.
  */
-const TALK = {
-  cap: 950,
-  stocks: 22,
-  links: 4,
-  owners: 2,
-  perPass: 3,
-  fromHour: 8,
-  toHour: 20,
-  stories: [8, 11, 14, 17],
+const TALK = { cap: 950, stocks: 12, links: 2, owners: 1, perPass: 2, fromHour: 8, toHour: 20 };
+/** The hours at which each list is read. */
+const LISTS = {
   mood: [8, 16],
+  stories: [8, 11, 14, 17],
   movers: [8],
+  summary: [10, 17],
+  products: [10],
+  options: [10],
   insiders: [9],
   together: [9],
   congress: [9],
+  x: [9, 13, 17],
+  reddit: [9, 13, 17],
+  substack: [12],
+  youtube: [12],
+  fed: [11],
+  flows: [11],
 };
-type Listed = "stories" | "mood" | "movers" | "insiders" | "together" | "congress";
+type Listed = keyof typeof LISTS;
+/** These change once a week or once a quarter, so a stored one is good for six days. */
+const WEEKLY: Partial<Record<Listed, string>> = { fed: "economy:fed", flows: "market:flows" };
 async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {
   if (!o.env.SENTISENSE_API_KEY) return null;
   const [c] = await sql<
@@ -165,15 +190,22 @@ async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<str
   const day = etDate(o.now),
     hour = (+o.now - +etInstant(day, 0)) / 3_600_000;
   if (!o.force && (!sessionFor(day) || hour < TALK.fromHour || hour >= TALK.toHour)) return null;
+  const fresh = new Set(
+    (
+      await sql<
+        { key: string }[]
+      >`select key from desk.settings where key = any(${Object.values(WEEKLY)}) and updated_at > ${new Date(+o.now - 6 * 86_400_000)}`
+    ).map((x) => x.key),
+  );
   // What was already asked for today. Names starting with # are lists rather than stocks.
   const asked = Object.fromEntries(Object.entries(c.cursor.asked ?? {}).filter(([, d]) => d === day)),
     names = Object.keys(asked),
     stocks = names.filter((n) => !n.startsWith("#")),
     due = (what: Listed) => {
-      const h = TALK[what].findLast((x) => x <= hour) ?? (o.force ? 0 : null);
-      return h === null || asked[`#${what}:${h}`] ? [] : [{ what, key: `#${what}:${h}` }];
+      const h = LISTS[what].findLast((x) => x <= hour) ?? (o.force ? 0 : null);
+      return h === null || asked[`#${what}:${h}`] || fresh.has(WEEKLY[what] ?? "") ? [] : [{ what, key: `#${what}:${h}` }];
     },
-    lists = [...due("mood"), ...due("stories"), ...due("movers"), ...due("insiders"), ...due("together"), ...due("congress")],
+    lists = (Object.keys(LISTS) as Listed[]).flatMap(due),
     room = Math.min(TALK.perPass, TALK.stocks - stocks.length);
   const rows = await talk(sql, o.now),
     { loud } = rank(rows),
@@ -226,7 +258,41 @@ async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<str
         await sql`insert into desk.settings values (${key}, ${sql.json(value as never)}, ${o.now}) on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`;
         total.records++;
       };
-    const read: Record<(typeof lists)[number]["what"], () => Promise<void>> = {
+    const place = (key: string, name: Parameters<typeof placePosts>[1]) => async () => {
+      const r = await placePosts(ctx, name);
+      total.bytes += r.bytes;
+      if (r.list.length) await keep(`feed:${key}`, r.list);
+    };
+    const read: Record<Listed, () => Promise<void>> = {
+      x: place("x", "X"),
+      reddit: place("reddit", "REDDIT"),
+      substack: place("substack", "SUBSTACK"),
+      youtube: place("youtube", "YOUTUBE"),
+      summary: async () => {
+        const r = await marketSummary(ctx);
+        total.bytes += r.bytes;
+        await keep("market:summary", r.summary);
+      },
+      products: async () => {
+        const r = await products(ctx);
+        total.bytes += r.bytes;
+        if (r.list.length) await keep("market:products", r.list);
+      },
+      options: async () => {
+        const r = await optionBets(ctx);
+        total.bytes += r.bytes;
+        await keep("market:options", r.bets);
+      },
+      fed: async () => {
+        const r = await fedTone(ctx);
+        total.bytes += r.bytes;
+        await keep("economy:fed", r.tone);
+      },
+      flows: async () => {
+        const r = await bigInvestors(ctx, reportedQuarter(day));
+        total.bytes += r.bytes;
+        if (r.flows.into.length) await keep("market:flows", r.flows);
+      },
       mood: async () => {
         const r = await marketMood(ctx, o.now);
         total.bytes += r.bytes;
@@ -461,6 +527,13 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
           left join desk.watchlist w on w.instrument_id = i.id left join desk.eligibility g on g.instrument_id = i.id and g.eligible and g.as_of = (select max(as_of) from desk.eligibility)
           where w.instrument_id is not null or g.instrument_id is not null order by w.instrument_id is null, g.median_dollar_volume desc nulls last, i.symbol`,
         ),
+        // Visa and new listings such as Anthropic are not in the screen, but a map of the largest companies without them would be wrong.
+        others = await cached<FocusRow[]>(
+          sql,
+          "others",
+          () => sql`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf" from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null
+          where s.kind <> 'fund' and (i.security_type = 'unknown' or (i.security_type in ('common','unit') and exists (select 1 from desk.daily_bars b where b.instrument_id = i.id))) order by i.symbol`,
+        ),
         bare = await cached<{ cik: string }[]>(
           sql,
           "bare",
@@ -470,6 +543,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
       let names: Names | undefined;
       const base = {
         focus: [...focus],
+        sized: [...focus, ...others.filter((x) => !focus.some((f) => f.symbol === x.symbol))],
         unprofiled: [...new Set([...focus.flatMap((f) => (f.bare && f.cik ? [f.cik] : [])), ...bare.map((b) => b.cik)])],
         mentions: (t: string) => subjectsOf(t, "", aliases, false).some((m) => m.status === "linked"),
         named: (report: string) => businessLinks(reportText(report), (names ??= nameIndex(aliases)), ""),
@@ -524,7 +598,9 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
                       ? common.map((c) => c.symbol)
                       : a.id === "alpaca_news"
                         ? inNews
-                        : listed.map((l) => l.symbol),
+                        : a.id === "alpaca_market"
+                          ? (await largest(sql, 100)).map((x) => x.symbol)
+                          : listed.map((l) => l.symbol),
                 ciks = [...new Set(common.flatMap((c) => c.cik ?? []))],
                 b = await a.run({ ...base, cursor: cursors.get(a.id) ?? {}, symbols: names, ciks });
               // The newest quote is younger than the pass that asked for it, so it is judged by when it arrived.

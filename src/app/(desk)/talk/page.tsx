@@ -243,7 +243,7 @@ export default async function Talk({ searchParams }: { searchParams: Promise<Rec
             aside={dateTime(stories.at)}
           >
             <ul className="divide-y divide-rule">
-              {stories.list.map((s) => (
+              {stories.list.slice(0, 12).map((s) => (
                 <li key={s.title} className="py-2.5">
                   <p>{s.title}</p>
                   <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-soft">
