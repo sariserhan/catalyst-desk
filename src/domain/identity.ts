@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { tell, TELLING } from "./telling";
 export const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 export const norm = (s: string) =>
   s
@@ -37,6 +38,8 @@ export const KNOWN_AS: Record<string, string[]> = {
 };
 /** Words found in headlines about anything at all. Without the company's ticker they are not even worth asking you about. */
 const EMPTY = new Set(["here", "sea", "nice", "sound", "hello", "gravity", "ing"]);
+/** Stored names that `telling.ts` judges instead. */
+const SHORT = new Set(["visa", "on ag", "orion"]);
 /** Short names that can only mean the company. */
 const COINED = new Set(
   "tsmc asml bbva spotify shopify novartis embraer globant aercap criteo gerdau qiagen nebius alibaba ericsson nokia infosys sanofi unilever vodafone equinor netease baidu altria pdd att".split(
@@ -172,7 +175,9 @@ export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] =
     hay = ` ${norm(text.replace(/\bAT&T\b/g, "ATT"))} `,
     found = new Map<string, Match>(),
     owners = new Map<string, Set<string>>(),
-    known = new Set<string>();
+    known = new Set<string>(),
+    // Companies judged by the words around their name instead of by the name alone.
+    told = new Map(aliases.flatMap((a) => (a.kind === "symbol" && TELLING[a.norm] ? [[a.issuerId, TELLING[a.norm]!] as const] : [])));
   for (const a of aliases)
     if (a.kind !== "symbol") owners.set(a.norm, (owners.get(a.norm) ?? new Set()).add(a.issuerId));
     else if (beside.has(a.norm) || filed.has(a.norm)) known.add(a.issuerId);
@@ -180,7 +185,18 @@ export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] =
     let m: Match | null = null;
     if (a.kind === "symbol") {
       if (tags.has(a.norm) || listed.has(a.norm)) m = { issuerId: a.issuerId, method: listed.has(a.norm) ? "exchange symbol" : "cashtag", status: "linked" };
-    } else if (a.norm.length >= 3 && (!EMPTY.has(a.norm) || known.has(a.issuerId)) && hay.includes(` ${a.norm} `)) {
+      else if (TELLING[a.norm]) {
+        const rule = TELLING[a.norm]!,
+          filedUnder = known.has(a.issuerId) && rule.name.test(text),
+          status = filedUnder ? "linked" : tell(rule, text);
+        if (status) m = { issuerId: a.issuerId, method: filedUnder ? "name and ticker" : "name and context", status };
+      }
+    } else if (
+      a.norm.length >= 3 &&
+      (!EMPTY.has(a.norm) || known.has(a.issuerId)) &&
+      (!told.has(a.issuerId) || !SHORT.has(a.norm)) &&
+      hay.includes(` ${a.norm} `)
+    ) {
       const everyday = ORDINARY.has(a.norm),
         alone = !everyday && (a.norm.includes(" ") || a.norm.length >= 9 || COINED.has(a.norm)),
         suffixed = [" inc ", " corp ", " corporation ", " plc ", ...(everyday ? [] : [" stock ", " shares "])].some((x) => hay.includes(` ${a.norm}${x}`));
@@ -190,7 +206,9 @@ export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] =
     }
     if (m && (!found.has(a.issuerId) || (found.get(a.issuerId)!.status === "quarantined" && m.status === "linked"))) found.set(a.issuerId, m);
   }
-  return [...found.values()];
+  // Two companies called Orion: once it is clearly one of them, it is not a question about the other.
+  const sure = new Set([...found.values()].flatMap((m) => (m.status === "linked" ? [told.get(m.issuerId)?.name.source] : [])));
+  return [...found.values()].filter((m) => m.status === "linked" || !told.has(m.issuerId) || !sure.has(told.get(m.issuerId)!.name.source));
 }
 /** Tickers that are far more often a coin, or the Australian dollar, than a company in public posts. */
 const COINS = new Set(
