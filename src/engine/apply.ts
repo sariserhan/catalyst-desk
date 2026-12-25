@@ -80,8 +80,9 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
     await sql`update desk.issuers set industry = ${p.sic ? `SIC ${p.sic}` : "Not assigned"}, sector = coalesce(${sectorFromSic(p.sic)}, sector), kind = case when ${p.sic} = '6770' then 'spac' else kind end where cik = ${p.cik}`;
   if (b.types?.length) await applyTypes(sql, b.types, now);
   else if (b.profiles?.length) await sql.begin((tx) => settleTypes(tx, now));
+  // The provider calls some foreign values dollars when they are local money, so a foreign company's value stays unavailable.
   if (b.caps?.length)
-    await sql`update desk.issuers s set market_cap = x.value, market_cap_as_of = x."asOf" from jsonb_to_recordset(${sql.json(b.caps as never)}) as x(symbol text, value numeric, "asOf" date), desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
+    await sql`update desk.issuers s set market_cap = case when i.security_type <> 'adr' then x.value end, market_cap_as_of = x."asOf" from jsonb_to_recordset(${sql.json(b.caps as never)}) as x(symbol text, value numeric, "asOf" date), desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
   for (const [key, value] of Object.entries(b.lists ?? {}))
     await sql`insert into desk.settings values (${key}, ${sql.json(value as never)}, ${now}) on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`;
   if (b.earnings?.length) await applyEarnings(sql, b.earnings, now);

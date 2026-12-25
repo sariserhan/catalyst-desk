@@ -1,15 +1,19 @@
 import Link from "next/link";
 import { ActionForm, Live, SearchKey } from "@/components/client";
-import { dateTime, day, time } from "@/components/format";
+import { dateTime, day, shortDay, time } from "@/components/format";
 import { Menu } from "@/components/menu";
 import { Stocks } from "@/components/stocks";
+import { Ticker } from "@/components/ticker";
 import { Tag } from "@/components/ui";
 import { demoControl, logout, runSearch } from "@/server/actions";
 import { requireOwner } from "@/server/auth";
+import { ready } from "@/server/db";
+import { ticker } from "@/server/market";
 import { shell, stocks } from "@/server/queries";
 export default async function Desk({ children }: { children: React.ReactNode }) {
   await requireOwner();
   const [s, list] = await Promise.all([shell(), stocks()]),
+    strip = await ticker(await ready(), s.now),
     demo = s.mode === "demo";
   const market =
     s.phase === "open"
@@ -57,6 +61,9 @@ export default async function Desk({ children }: { children: React.ReactNode }) 
                 </div>
               </div>
             </div>
+          ) : null}
+          {strip ? (
+            <Ticker list={strip.list} open={s.phase === "open"} when={s.phase === "open" ? "15 minutes late" : `Prices from ${shortDay(strip.day)}`} />
           ) : null}
           <Live version="" every={demo ? (s.playing ? 3000 : 15000) : 20000} />
           <SearchKey />

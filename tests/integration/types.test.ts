@@ -60,6 +60,15 @@ it("settles what a second source states, but never a shell, an investment compan
     { norm: "visa" },
   ]);
 });
+it("does not trust the value of a foreign company, which may be in local money", async () => {
+  await applyBatch(sql, { caps: ["V", "ASML"].map((symbol) => ({ symbol, value: 9e11, asOf: "2026-12-02" })), records: 2, bytes: 0 }, at(2));
+  expect(
+    await sql`select i.symbol, s.market_cap::float cap, s.market_cap_as_of::text as_of from desk.issuers s join desk.instruments i on i.issuer_id = s.id where i.symbol in ('V','ASML') order by 1`,
+  ).toMatchObject([
+    { symbol: "ASML", cap: null, as_of: "2026-12-02" },
+    { symbol: "V", cap: 9e11 },
+  ]);
+});
 it("survives the daily exchange file, which still does not say", async () => {
   await directory(3);
   expect(await types()).toEqual(settled);

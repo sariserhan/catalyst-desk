@@ -1,3 +1,4 @@
+import { shortDay } from "@/components/format";
 import { FUNDS, type Fund, type Summary, type Tile } from "@/domain/market";
 import { etDate } from "@/domain/time";
 import type { Monthly, Now, Yields } from "@/providers/market";
@@ -90,6 +91,43 @@ export async function board(sql: Db, l: Lists): Promise<Board | null> {
       const x = at.get(f.symbol);
       return x ? [{ ...f, price: x.price, change: x.change }] : [];
     }),
+  };
+}
+export interface Tick {
+  label: string;
+  name: string;
+  href: string;
+  change: number;
+  note: string | null;
+}
+/** The strip at the top of every page: the four market funds, then the largest companies, each with a reason to look when there is one. */
+export async function ticker(sql: Db, now: Date): Promise<{ day: string; list: Tick[] } | null> {
+  const b = await board(sql, await lists(sql, now, ["market:now"]));
+  if (!b) return null;
+  const tiles = b.tiles.slice(0, 32),
+    [company, coming] = await Promise.all([
+      known(
+        sql,
+        now,
+        tiles.map((t) => t.symbol),
+      ),
+      reports(sql, now, 35, 2, 1e10),
+    ]),
+    soon = etDate(new Date(+now + 14 * DAY)),
+    results = new Map(coming.filter((r) => r.on_date <= soon).map((r) => [r.symbol, r.on_date]));
+  return {
+    day: b.day,
+    list: [
+      ...b.funds.filter((f) => f.group === "index").map((f) => ({ label: f.name, name: f.about, href: "/markets/funds", change: f.change, note: null })),
+      ...tiles.map((t) => ({
+        label: t.symbol,
+        name: t.name,
+        href: `/talk/${encodeURIComponent(t.symbol)}`,
+        change: t.change,
+        note:
+          company.get(t.symbol)?.story?.stage === "confirmed" ? "confirmed news" : results.has(t.symbol) ? `results ${shortDay(results.get(t.symbol)!)}` : null,
+      })),
+    ],
   };
 }
 export interface Moved {

@@ -163,33 +163,35 @@ export default async function Event({ params }: { params: Promise<{ id: string }
         id="reaction"
         about="A close-up of the hours around the news. It shows whether the news moved the price, or the whole market was moving anyway."
       >
-        <Closeup c={c} points={points} />
-        {moves.length > 0 ? (
-          <div className="mt-6">
-            <Lines title={`Change since ${c.first_public_at ? "the release" : "it was first seen"}, against the market`} unit="pct" series={moves} />
-            {moves.length < 3 && (
-              <p className="mt-1 text-sm text-soft">
-                {c.sector
-                  ? "Some benchmark prices are missing, so those lines are left out."
-                  : "This company's sector is not known yet, so only SPY is compared."}
-              </p>
-            )}
+        <div className={moves.length ? "grid grid-cols-1 gap-x-10 gap-y-6 2xl:grid-cols-2" : ""}>
+          <div className="min-w-0">
+            <Closeup c={c} points={points} />
           </div>
-        ) : null}
-        {moves.length > 0 && (
-          <div className="mt-3">
-            <Guide
-              items={[
-                ["All lines start at 0%", "Each line shows how much that thing went up or down from the same moment."],
-                ["SPY", "The whole US market. The other line is the company's own industry."],
-                [
-                  "What to look for",
-                  "The stock's line pulling away from the others means the news did it. If all lines move together, it was just a market day.",
-                ],
-              ]}
-            />
-          </div>
-        )}
+          {moves.length > 0 && (
+            <div className="min-w-0">
+              <Lines title={`Change since ${c.first_public_at ? "the release" : "it was first seen"}, against the market`} unit="pct" series={moves} />
+              {moves.length < 3 && (
+                <p className="mt-1 text-sm text-soft">
+                  {c.sector
+                    ? "Some benchmark prices are missing, so those lines are left out."
+                    : "This company's sector is not known yet, so only SPY is compared."}
+                </p>
+              )}
+              <div className="mt-3">
+                <Guide
+                  items={[
+                    ["All lines start at 0%", "Each line shows how much that thing went up or down from the same moment."],
+                    ["SPY", "The whole US market. The other line is the company's own industry."],
+                    [
+                      "What to look for",
+                      "The stock's line pulling away from the others means the news did it. If all lines move together, it was just a market day.",
+                    ],
+                  ]}
+                />
+              </div>
+            </div>
+          )}
+        </div>
         <div className="mt-4">
           <Facts
             items={[

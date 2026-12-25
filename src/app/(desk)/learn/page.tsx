@@ -84,7 +84,7 @@ export default function Learn() {
         </p>
       </div>
       <Section title="Five minutes a day">
-        <ol className="grid max-w-prose list-decimal gap-3 pl-5">
+        <ol className="grid max-w-prose list-decimal gap-x-12 gap-y-3 pl-5 xl:max-w-none xl:grid-flow-col xl:grid-cols-2 xl:grid-rows-3">
           <li>
             <Link className="link" href="/">
               Home
@@ -149,7 +149,7 @@ export default function Learn() {
         </div>
       </Section>
       <Section title="Rules that protect beginners">
-        <ul className="max-w-prose list-disc space-y-1.5 pl-5">
+        <ul className="max-w-prose list-disc gap-x-12 space-y-1.5 pl-5 xl:max-w-none xl:columns-2">
           <li>Decide where you will get out before you get in.</li>
           <li>Never risk money you need. Most people who trade often lose money.</li>
           <li>A high score is not a chance of profit. It only means the idea deserves a look.</li>

@@ -15,10 +15,10 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   if (wide) {
     await expect(rail.getByRole("link", { name: /^ZALD/ })).toHaveAttribute("aria-current", "page");
     expect((await rail.boundingBox())!.x).toBe(0);
-    // The page used to be 1152px wide and centred. Its right edge must not have moved.
+    // The page uses the whole width the menu leaves.
     const main = (await page.getByRole("main").boundingBox())!,
       view = await page.evaluate(() => document.documentElement.clientWidth);
-    expect(Math.abs(main.x + main.width - (view + 1152) / 2)).toBeLessThan(1);
+    expect(Math.abs(main.x + main.width - view)).toBeLessThan(1);
   } else await expect(rail).toBeHidden();
   await page.goto("/today");
   const event = await page.getByRole("link", { name: "See the evidence" }).getAttribute("href");
@@ -123,4 +123,21 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
         });
     }
   expect(problems).toEqual([]);
+});
+test("the prices at the top slide, and stop when asked", async ({ page }) => {
+  await signIn(page);
+  const strip = page.getByRole("region", { name: "Prices today" }),
+    track = strip.locator(".ticker-track"),
+    at = () => track.evaluate((e) => new DOMMatrix(getComputedStyle(e).transform).e);
+  await expect(strip.getByRole("link", { name: /^S&P 500/ })).toHaveCount(1);
+  const start = await at();
+  await expect.poll(at).toBeLessThan(start - 5);
+  await strip.getByRole("button", { name: "Stop the sliding prices" }).click();
+  await expect(track).toHaveCSS("animation-play-state", "paused");
+  const held = await at();
+  await page.waitForTimeout(400);
+  expect(await at()).toBe(held);
+  // The choice is remembered on the next page.
+  await page.goto("/markets");
+  await expect(strip.getByRole("button", { name: "Let the prices slide" })).toBeVisible();
 });

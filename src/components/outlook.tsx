@@ -118,7 +118,7 @@ export function OutlookChart({ symbol, past, o, g, news }: { symbol: string; pas
         viewBox={`0 0 ${W} ${H}`}
         role="img"
         aria-labelledby={id}
-        className="chart mt-1 h-auto w-full touch-pan-y"
+        className="chart chart-wide mt-1 h-auto w-full touch-pan-y"
         tabIndex={0}
         onPointerMove={(e) => {
           const b = ref.current!.getBoundingClientRect();

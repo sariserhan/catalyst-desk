@@ -46,8 +46,9 @@ These pages show the whole market. Nothing on them changes a score or a trading 
 | Large investors, tone about the Federal Reserve | SentiSense, five largest flows each way                                                             | Once a week                                            |
 | News and Bluesky feeds                          | This app's own documents, at most four per company                                                  | As they arrive                                         |
 
-- The map needs a company's value. Finnhub gives it in dollars only for some foreign companies, and the app never works one out, so a few large foreign names are missing.
+- The map needs a company's value. For companies listed through US certificates, such as TSMC, Finnhub sometimes gives local money and calls it dollars, so the app does not use its figure and leaves them off the map and the strip.
 - On X an author is named only when SentiSense rates the account as a reliable publication. Private people are not named.
+- The strip at the top of every page uses the same stored prices as the map: four market funds and the 32 largest companies. It says "confirmed news" when this app proved a story in the last week, or gives the date when results are due within 14 days. It makes no extra calls.
 - Options are shown to read the mood. The app never trades them.
 - Form 3, 4, 5 and 144 filings and changed ownership schedules are genuine, but they do not explain a price move, so they are never offered as the reason for one.
 

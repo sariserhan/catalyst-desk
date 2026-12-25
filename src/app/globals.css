@@ -11,6 +11,7 @@
   --color-good: var(--good);
   --color-open: var(--open);
   --color-bad: var(--bad);
+  --color-up: var(--up);
   --color-good-wash: var(--good-wash);
   --color-open-wash: var(--open-wash);
   --color-bad-wash: var(--bad-wash);
@@ -108,9 +109,9 @@
   }
 }
 @layer components {
-  /* On a wide screen the page runs from the stock list to where a centred 72rem page would end, so only the left side grows. */
+  /* The page fills whatever the menu leaves. Long text keeps its own limit, so lines stay readable. */
   .page {
-    @apply mx-auto max-w-6xl px-4 lg:mr-[max(0px,calc((100%+var(--rail)-72rem)/2))] lg:max-w-[90rem];
+    @apply px-4 lg:px-6;
   }
   .card {
     @apply min-w-0 rounded-xl border border-rule bg-canvas p-4 sm:p-5;
@@ -146,14 +147,35 @@
   .chart {
     max-width: 56rem;
   }
+  /* The main chart may use the whole width. */
+  .chart-wide {
+    max-width: 84rem;
+  }
   .chart text {
     @apply max-sm:text-[20px] lg:text-[12px];
+  }
+  .chart-wide text {
+    @apply 2xl:text-[10px];
   }
   .chart-half text {
     @apply lg:text-[17px];
   }
+  /* Two copies of the same row, moved by exactly one of them, so the loop has no seam. */
+  .ticker-track {
+    animation: ticker 110s linear infinite;
+  }
+  .ticker:hover .ticker-track,
+  .ticker:focus-within .ticker-track,
+  .ticker[data-paused] .ticker-track {
+    animation-play-state: paused;
+  }
   .scroll {
     @apply max-w-full overflow-x-auto;
+  }
+}
+@keyframes ticker {
+  to {
+    transform: translateX(-50%);
   }
 }
 @media (prefers-reduced-motion: reduce) {
