@@ -1,5 +1,6 @@
 import type { Db } from "@/server/db";
 import { PREFER } from "@/domain/measures";
+import { inIndustry } from "@/domain/themes";
 import { etDate, addDays } from "@/domain/time";
 import type { Snapshot } from "./market";
 const TARGETS: [string, number][] = [
@@ -30,7 +31,10 @@ export async function refreshWatchlist(sql: Db, s: Snapshot) {
     .map((m) => ({ id: m.instrument.id, bucket: "activity", reason: `Volume ${m.relVolume!.toFixed(1)}× the usual`, priority: m.relVolume! }));
   const [pref] = await sql<{ value: string[] }[]>`select value from desk.settings where key = 'sectors'`,
     liked = new Set(pref?.value ?? []),
-    first = (id: string) => (liked.has(s.items.get(id)?.instrument.sector ?? "") ? 0 : 1);
+    first = (id: string) => {
+      const x = s.items.get(id)?.instrument;
+      return x && inIndustry([...liked], x) ? 0 : 1;
+    };
   const ranked = liked.size
     ? [...rows, ...active]
         .map((x, i) => ({ x, i }))

@@ -133,7 +133,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
           <Pick name="state" title="Decision" options={STATES} f={f} />
           <Pick name="family" title="Event" options={FAMILY} f={f} />
           <Pick name="tier" title="Source" options={TIERS} f={f} />
-          <Pick name="sector" title="Sector" options={SECTORS} f={f} />
+          <Pick name="sector" title="Industry" options={SECTORS} f={f} />
           <div className="flex flex-wrap gap-3">
             {(
               [

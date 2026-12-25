@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { etInstant } from "@/domain/time";
+import { companyKey, norm } from "@/domain/identity";
+import { etDate, etInstant } from "@/domain/time";
 import type { DocumentInput } from "@/engine/ingest";
 import { ProviderError } from "./http";
 import { parseFeed, parseJson, parseXml, plain } from "./parse";
@@ -321,29 +322,79 @@ export function trialDocument(s: z.infer<typeof trials>["studies"][number]): Doc
     excerpt: `Sponsor: ${plain(p.sponsorCollaboratorsModule?.leadSponsor.name, 200) || "unknown"}. Registry status: ${st.overallStatus}. Primary completion: ${due ? `${due.date} (${due.type === "ACTUAL" ? "actual" : "projected"})` : "unknown"}. Results posted: ${s.hasResults ? "yes" : "no"}. Completion is not a result, and a result is not an approval.`,
   };
 }
+/** Companies that register their trials under another name. */
+const SPONSOR: Record<string, string> = { moderna: "ModernaTX", merck: "Merck Sharp & Dohme", "johnson johnson": "Janssen" };
+export function sponsorOf(company: string): string {
+  const key = companyKey(company).replace(/ and$/, "");
+  return SPONSOR[key] ?? key;
+}
+/** The registry's search is loose, so the lead sponsor must be this company or say it belongs to it. */
+export function leads(sponsor: string, lead: string): boolean {
+  const key = norm(sponsor);
+  return new RegExp(`^${key}\\b|\\b(?:of|an?) ${key}\\b`).test(norm(lead));
+}
+const HALTED = /^(?:terminated|suspended|withdrawn)$/;
+/** What changed between two readings of one trial, in plain words. A new sponsor spelling or a reworded title is not news. */
+export function trialChange(before: string, after: string, study: string): { title: string; direction: "negative" | "unknown" } | null {
+  const field = (t: string, re: RegExp) => re.exec(t)?.[1] ?? null,
+    pair = (re: RegExp) => [field(before, re), field(after, re)] as const,
+    say = (s: string) => s.toLowerCase().replaceAll("_", " "),
+    [s0, s1] = pair(/Registry status: ([A-Z_]+)/),
+    [d0, d1] = pair(/Primary completion: ([\d-]+)/),
+    [r0, r1] = pair(/Results posted: (yes|no)/),
+    news = [
+      ...(r0 === "no" && r1 === "yes" ? ["results posted"] : []),
+      ...(s0 && s1 && s0 !== s1 ? [`status changed from ${say(s0)} to ${say(s1)}`] : []),
+      ...(d0 && d1 && d0 !== d1 ? [`main completion date moved from ${d0} to ${d1}`] : []),
+    ];
+  return news.length
+    ? { title: `Clinical trial update: ${news.join(", ")}. ${study}`, direction: s1 && s0 !== s1 && HALTED.test(say(s1)) ? "negative" : "unknown" }
+    : null;
+}
 const clinicaltrials: Adapter = {
   id: "clinicaltrials",
   label: "ClinicalTrials.gov",
-  everyS: 86_400,
+  everyS: 300,
   priority: 7,
   needs: [],
-  coverage: "Watched sponsors only",
+  coverage: "Watched healthcare companies, each once a day. The first reading is a starting point, later changes become stories",
   terms: "Public domain registry",
-  async run({ fetch, watches }) {
-    const docs: DocumentInput[] = [];
+  async run({ fetch, watches, cursor, now }) {
+    const day = etDate(now),
+      asked = Object.fromEntries(Object.entries((cursor.asked as Record<string, string>) ?? {}).filter(([, d]) => d === day)),
+      waiting = watches.filter((w) => !asked[w.issuerId]),
+      docs: DocumentInput[] = [];
     let bytes = 0;
-    for (const w of watches.slice(0, 20)) {
-      const q = new URLSearchParams({
-        "query.spons": w,
-        pageSize: "50",
-        sort: "LastUpdatePostDate:desc",
-        fields: "NCTId,BriefTitle,OverallStatus,LastUpdatePostDate,PrimaryCompletionDate,LeadSponsorName,HasResults",
-      });
+    // Two companies a pass, because each new trial is stored separately and the first day brings hundreds.
+    for (const w of waiting.slice(0, 2)) {
+      const sponsor = sponsorOf(w.name),
+        q = new URLSearchParams({
+          "query.lead": sponsor,
+          pageSize: "25",
+          sort: "LastUpdatePostDate:desc",
+          fields: "NCTId,BriefTitle,OverallStatus,LastUpdatePostDate,PrimaryCompletionDate,LeadSponsorName,HasResults",
+        });
       const r = await fetch(`https://clinicaltrials.gov/api/v2/studies?${q}`);
       bytes += r.bytes;
-      docs.push(...parseJson(r.body, trials).studies.map(trialDocument));
+      for (const s of parseJson(r.body, trials).studies)
+        if (leads(sponsor, s.protocolSection.sponsorCollaboratorsModule?.leadSponsor.name ?? "")) {
+          const d = trialDocument(s);
+          docs.push({
+            ...d,
+            issuerIds: [w.issuerId],
+            changed: (before) => trialChange(before, d.excerpt, plain(s.protocolSection.identificationModule.briefTitle, 300)),
+          });
+        }
+      asked[w.issuerId] = day;
     }
-    return { documents: { clinicaltrials: docs }, bytes, records: docs.length };
+    return {
+      documents: { clinicaltrials: docs },
+      bytes,
+      records: docs.length,
+      cursor: { asked },
+      unchanged: !waiting.length,
+      ...(waiting.length > 2 ? {} : { againS: 3_600 }),
+    };
   },
 };
 export const PUBLIC_ADAPTERS = [halts, directory, announcements, hackernews, apewisdom, clinicaltrials];

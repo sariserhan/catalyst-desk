@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EXAMPLE, toCsv, validateBars } from "@/domain/csv";
 import { narrate } from "@/domain/narrate";
 import { decodeFilter, encodeFilter, parseQuery, PRESETS } from "@/domain/search";
+import { inIndustry, THEMES } from "@/domain/themes";
 import { bootstrap, drawdown, summarize } from "@/domain/stats";
 const T = "2026-09-16",
   q = (s: string) => parseQuery(s, T);
@@ -14,6 +15,26 @@ describe("search language", () => {
   it("keeps plain text literal and explains what it cannot do", () => {
     expect(q('radar "exact phrase"').filter).toEqual({ text: 'radar "exact phrase"' });
     expect(q("contract leads with RSI over 70").unrecognized).toEqual(["with RSI over 70"]);
+  });
+  it("knows the narrower industries by their everyday names", () => {
+    const s = (x: string) => q(`${x} leads`).filter.sector;
+    expect(["chips", "biotech", "AI infrastructure", "space", "EV", "cybersecurity", "fintech", "energy"].map(s)).toEqual([
+      ["Semiconductors"],
+      ["Biotech"],
+      ["AI infrastructure"],
+      ["Space"],
+      ["Electric vehicles"],
+      ["Cybersecurity"],
+      ["Fintech"],
+      ["Energy"],
+    ]);
+    const tesla = { symbol: "TSLA", sector: "Consumer", industry: "SIC 3711" };
+    expect(inIndustry(["Electric vehicles"], tesla)).toBe(true);
+    expect(inIndustry(["Consumer"], tesla)).toBe(true);
+    expect(inIndustry(["Fintech", "Space"], tesla)).toBe(false);
+    expect(inIndustry(["Biotech"], { symbol: "ZZZ", sector: "Healthcare", industry: "SIC 2836" })).toBe(true);
+    expect(inIndustry(["Biotech"], { symbol: "ZZZ", sector: "Healthcare", industry: "SIC 3841" })).toBe(false);
+    for (const t of Object.values(THEMES)) expect(new Set(t.symbols).size).toBe(t.symbols?.length ?? 0);
   });
   it("rejects a tampered filter", () => {
     expect(decodeFilter(encodeFilter({ stage: ["denied"] }))).toEqual({ stage: ["denied"] });

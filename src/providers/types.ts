@@ -155,7 +155,8 @@ export interface Context {
   named?: (report: string) => (Mention & { issuerId: string })[];
   /** Regular trading is open, so background work should stay small. */
   busy?: boolean;
-  watches: string[];
+  /** Healthcare companies whose trials are followed. */
+  watches: { issuerId: string; name: string }[];
   deadline: number;
   feeds?: FeedRow[];
   screen?: { price: number; dollarVolume: number };

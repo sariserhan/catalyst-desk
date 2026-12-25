@@ -1,4 +1,5 @@
 import { businessLinks, nameIndex, reportText, type Names } from "@/domain/links";
+import { THEMES } from "@/domain/themes";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { subjectsOf } from "@/domain/identity";
@@ -307,8 +308,9 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
             sql`select s.cik, i.symbol from desk.issuers s join desk.instruments i on i.issuer_id = s.id where i.security_type = 'common' and i.valid_to is null order by i.symbol, s.cik`,
         ),
         watched = await sql<
-          { name: string }[]
-        >`select distinct s.name from desk.watchlist w join desk.instruments i on i.id = w.instrument_id join desk.issuers s on s.id = i.issuer_id where s.sector = 'Healthcare' limit 20`;
+          { issuerId: string; name: string }[]
+        >`select s.id "issuerId", s.name from desk.watchlist w join desk.instruments i on i.id = w.instrument_id join desk.issuers s on s.id = i.issuer_id where s.sector = 'Healthcare'
+          group by s.id order by bool_or(w.pinned) desc, s.industry = any(${THEMES.Biotech!.sic!}) desc nulls last, s.id limit 40`;
       const focus = await cached<(FocusRow & { bare: boolean })[]>(
           sql,
           "focus",
@@ -333,7 +335,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
         env: o.env,
         now: o.now,
         deadline: o.deadline,
-        watches: watched.map((w) => w.name),
+        watches: [...watched],
         feeds: [...feeds],
         screen: { price: cfg.params.minPrice, dollarVolume: cfg.params.minDollarVolume },
       };

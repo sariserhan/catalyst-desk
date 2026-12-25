@@ -28,7 +28,7 @@ const results = await Promise.all(
         cursor: {},
         symbols: ["SPY", "AAPL", "MSFT"],
         ciks: ["0000320193"],
-        watches: ["Pfizer"],
+        watches: [{ issuerId: "check", name: "Pfizer Inc." }],
         deadline: Date.now() + 45_000,
         screen: { price: 10, dollarVolume: 50_000_000 },
       });

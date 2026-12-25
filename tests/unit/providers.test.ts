@@ -17,7 +17,7 @@ import {
   sentisense,
 } from "@/providers/keyed";
 import { talkOf } from "@/components/format";
-import { FEEDS, parseDirectory, parseHalts, PUBLIC_ADAPTERS, securityType } from "@/providers/public";
+import { FEEDS, leads, parseDirectory, parseHalts, PUBLIC_ADAPTERS, securityType, sponsorOf, trialChange } from "@/providers/public";
 import type { Context } from "@/providers/types";
 import { Throttle } from "@/runner/quota";
 const fx = (f: string) => readFileSync(`tests/fixtures/${f}`, "utf8");
@@ -37,7 +37,7 @@ const ctx = (fetch: Fetcher, o: Partial<Context> = {}): Context => ({
   cursor: {},
   symbols: ["AAA"],
   ciks: [],
-  watches: ["Acme"],
+  watches: [{ issuerId: "ecog", name: "ECOG-ACRIN Cancer Research Group" }],
   deadline: Date.now() + 5000,
   ...o,
 });
@@ -65,7 +65,38 @@ describe("captured public responses", () => {
     const a = await adapter("apewisdom").run(ctx(async () => ok(fx("apewisdom.json"))));
     expect(a.attention![0]).toMatchObject({ symbol: "SPY", mentions: 264, priorMentions: 257 });
     const t = await adapter("clinicaltrials").run(ctx(async () => ok(fx("trials.json"))));
-    expect(t.documents!.clinicaltrials![0]).toMatchObject({ publishedAt: null, publishedDate: "2026-08-06" });
+    expect(t.documents!.clinicaltrials![0]).toMatchObject({ publishedAt: null, publishedDate: "2026-08-06", issuerIds: ["ecog"] });
+    // Asked once a day, and never credited to a company that does not lead the study.
+    expect((await adapter("clinicaltrials").run(ctx(async () => ok(fx("trials.json")), { cursor: t.cursor }))).records).toBe(0);
+    expect((await adapter("clinicaltrials").run(ctx(async () => ok(fx("trials.json")), { watches: [{ issuerId: "x", name: "Acme" }] }))).records).toBe(0);
+  });
+  it("finds a company's trials under the name it registers them with", () => {
+    expect(["AbbVie Inc.", "Moderna, Inc.", "Merck & Company, Inc.", "Eli Lilly and Company", "Johnson & Johnson"].map(sponsorOf)).toEqual([
+      "abbvie",
+      "ModernaTX",
+      "Merck Sharp & Dohme",
+      "eli lilly",
+      "Janssen",
+    ]);
+    expect(leads("Merck Sharp & Dohme", "Merck Sharp & Dohme LLC")).toBe(true);
+    expect(leads("Merck Sharp & Dohme", "Merck KGaA, Darmstadt, Germany")).toBe(false);
+    expect(leads("eli lilly", "Verve Therapeutics, Inc., a wholly owned subsidiary of Eli Lilly and Company")).toBe(true);
+    expect(leads("abbvie", "Vertex Pharmaceuticals Incorporated")).toBe(false);
+  });
+  it("says what changed in a trial, and ignores wording", () => {
+    const at = (status: string, date: string, results: string) =>
+      `Sponsor: Acme. Registry status: ${status}. Primary completion: ${date} (projected). Results posted: ${results}. Completion is not a result.`;
+    const a = at("RECRUITING", "2027-03-31", "no");
+    expect(trialChange(a, a.replace("Acme", "Acme Inc"), "Study")).toBeNull();
+    expect(trialChange(a, at("TERMINATED", "2027-03-31", "no"), "Study")).toEqual({
+      title: "Clinical trial update: status changed from recruiting to terminated. Study",
+      direction: "negative",
+    });
+    expect(trialChange(a, at("ACTIVE_NOT_RECRUITING", "2027-09-30", "yes"), "Study")).toEqual({
+      title:
+        "Clinical trial update: results posted, status changed from recruiting to active not recruiting, main completion date moved from 2027-03-31 to 2027-09-30. Study",
+      direction: "unknown",
+    });
   });
 });
 describe("documented shapes", () => {

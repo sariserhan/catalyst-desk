@@ -68,6 +68,8 @@ export interface ExtractContext {
   priorValue?: { low: number; high: number } | null;
   newValue?: number | null;
   scheduled?: boolean;
+  /** Set by a source whose record already says what kind of news it is, so words in a study's name are not read as news. */
+  known?: { family: string; direction: Extracted["direction"] };
 }
 
 /** Market-size reports and shareholder-suit adverts name companies without reporting anything about them. */
@@ -163,7 +165,7 @@ export function extract(title: string, body: string, ctx: ExtractContext): Extra
   const text = `${title}. ${body}`,
     // An article mentions many things in passing. Its headline says what happened. Filings, posts and your own notes are read whole.
     scope = ctx.formType || ctx.tier === "social" || ctx.tier === "owner" ? text : title,
-    denial = DENIAL.test(scope);
+    denial = !ctx.known && DENIAL.test(scope);
   let family = familyOf(scope);
   if (!ctx.formType && ["accountable", "social"].includes(ctx.tier) && reportsNothing(title, body, scope, family, ctx.tier)) family = "other";
   if (ctx.insiderCode || ctx.formType === "4") family = "insider";
@@ -175,10 +177,11 @@ export function extract(title: string, body: string, ctx: ExtractContext): Extra
   if (family === "insider") direction = ctx.insiderCode === "P" ? "positive" : "unknown";
   if (family === "financing") direction = "negative";
   if (denial) direction = "negative";
+  if (ctx.known) ({ family, direction } = ctx.known);
   const stage: Stage = denial
     ? "denied"
     : ctx.tier === "primary"
-      ? HEDGED.test(title)
+      ? !ctx.known && HEDGED.test(title)
         ? "reported"
         : "confirmed"
       : ctx.tier === "accountable"

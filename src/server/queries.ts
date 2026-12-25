@@ -1,3 +1,4 @@
+import { industryMatch } from "@/domain/themes";
 import "server-only";
 import { etDate, marketState } from "@/domain/time";
 import { preferred } from "@/domain/measures";
@@ -205,7 +206,10 @@ export async function search(sql: Db, now: Date, f: Filter): Promise<(Card & { p
   any(sql`e.family`, f.family);
   any(sql`e.relation`, f.relation);
   any(sql`d.state`, f.state);
-  any(sql`s.sector`, f.sector);
+  if (f.sector?.length) {
+    const m = industryMatch(f.sector);
+    w.push(sql`and (s.sector = any(${m.sectors}) or s.industry = any(${m.codes}) or i.symbol = any(${m.symbols}))`);
+  }
   if (f.since) w.push(sql`and (e.last_material_at at time zone 'America/New_York')::date >= ${f.since}`);
   if (f.until) w.push(sql`and (e.last_material_at at time zone 'America/New_York')::date <= ${f.until}`);
   if (f.maxMove !== undefined)

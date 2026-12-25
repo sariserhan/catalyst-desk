@@ -27,6 +27,11 @@ export interface DocumentInput {
   discussion?: boolean;
   hints?: Omit<ExtractContext, "tier" | "formType">;
   deleted?: boolean;
+  /**
+   * For a registry. The first sight of a record is only its starting point. Later this says what changed since the stored text,
+   * and null means nothing worth a story did.
+   */
+  changed?: (before: string) => { title: string; direction: "negative" | "unknown" } | null;
 }
 export interface IngestResult {
   added: number;
@@ -87,8 +92,8 @@ async function ingestOne(
   now: Date,
   aliases: AliasRow[],
 ): Promise<number[] | null> {
-  const [prior] = await tx<{ id: string; revision: number; content_hash: string; origin_group_id: string }[]>`
-    select id, revision, content_hash, origin_group_id from desk.documents where source_id = ${sourceId} and external_id = ${d.externalId} order by revision desc limit 1`;
+  const [prior] = await tx<{ id: string; revision: number; content_hash: string; origin_group_id: string; excerpt: string }[]>`
+    select id, revision, content_hash, origin_group_id, excerpt from desk.documents where source_id = ${sourceId} and external_id = ${d.externalId} order by revision desc limit 1`;
   if (d.deleted) {
     // Keep the tombstone, drop the content.
     if (prior)
@@ -130,6 +135,11 @@ async function ingestOne(
   for (const m of matches)
     await tx`insert into desk.document_issuers (document_id, issuer_id, method, status) values (${doc!.id}, ${m.issuerId}, ${m.method}, ${m.status}) on conflict do nothing`;
   if (d.discussion) return [];
+  if (d.changed) {
+    const news = prior ? d.changed(prior.excerpt) : null;
+    if (!news) return [];
+    d = { ...d, title: news.title, hints: { ...d.hints, known: { family: "regulatory", direction: news.direction } } };
+  }
   const events: number[] = [],
     dated = tier === "primary" && linked.length === 1 ? scheduledDate(text, etDate(now)) : null;
   if (dated)

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SECTOR_ETF } from "@/engine/apply";
+import { THEMES } from "./themes";
 const list = <T extends string>(xs: readonly [T, ...T[]]) => z.array(z.enum(xs)).max(10).optional();
 export const STAGES = ["unverified", "reported", "confirmed", "denied", "disputed", "expired"] as const;
 export const FAMILY = [
@@ -18,14 +19,24 @@ export const FAMILY = [
 ] as const;
 export const STATES = ["paper_candidate", "watching", "extended", "avoid", "data_unavailable", "no_setup"] as const;
 export const TIERS = ["primary", "accountable", "social", "owner"] as const;
-export const SECTORS = Object.keys(SECTOR_ETF) as [string, ...string[]];
+/** Broad sectors first, then the narrower industries. */
+export const SECTORS = [...Object.keys(SECTOR_ETF), ...Object.keys(THEMES)] as [string, ...string[]];
+/** Everyday names for some of them. */
+const SECTOR_WORDS: Record<string, RegExp> = {
+  Semiconductors: /\b(?:semiconductors?|chips?|chipmakers?)\b/,
+  Biotech: /\bbiotech(?:s|nology)?\b/,
+  "AI infrastructure": /\bAI (?:infrastructure|data cent(?:er|re)s?)\b/,
+  "Electric vehicles": /\b(?:electric vehicles?|EVs?)\b/,
+  Cybersecurity: /\bcyber ?-?security\b/,
+  Fintech: /\bfintechs?\b/,
+};
 export const filterSchema = z.object({
   text: z.string().max(200).optional(),
   stage: list(STAGES),
   family: list(FAMILY),
   state: list(STATES),
   tier: list(TIERS),
-  sector: z.array(z.enum(SECTORS)).max(12).optional(),
+  sector: z.array(z.enum(SECTORS)).max(SECTORS.length).optional(),
   relation: list(["direct", "anticipation", "second_order"]),
   since: z.iso.date().optional(),
   until: z.iso.date().optional(),
@@ -90,7 +101,7 @@ export function parseQuery(raw: string, today: string): { filter: Filter; unreco
       filter.stage ??= stage;
     }
   for (const [re, f] of FAMILY_WORDS) if (take(re)) filter.family = [...(filter.family ?? []), f];
-  for (const s of SECTORS) if (take(new RegExp(`\\b${s}\\b`))) filter.sector = [...(filter.sector ?? []), s];
+  for (const s of SECTORS) if (take(SECTOR_WORDS[s] ?? new RegExp(`\\b${s}\\b`))) filter.sector = [...(filter.sector ?? []), s];
   if (take(/\b(qualifying )?(candidates?|setups?)\b/)) filter.state = ["paper_candidate"];
   const odd = take(/\b(with|where)\s+[^,]*?\d+[^,]*/);
   if (odd) unrecognized.push(odd[0].trim());
