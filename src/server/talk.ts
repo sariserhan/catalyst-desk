@@ -84,6 +84,7 @@ export interface TalkStock {
   issuer_id: string;
   symbol: string;
   name: string;
+  foreign: boolean;
   row: ReturnType<typeof rank<TalkRow>>["loud"][number] | TalkRow | null;
   links: { url: string; where: string; by: string | null; at: string; tone: string | null }[];
   linksAt: Date | null;
@@ -105,8 +106,8 @@ const filings = (sql: Db, now: Date, only: ReturnType<Db>) => sql<
     where x.form_type = '4' and x.deleted_at is null and x.available_at <= ${now} and x.available_at > ${new Date(+now - 60 * DAY)} and ${only} order by x.available_at desc, x.id desc limit 12`;
 export async function talkStock(sql: Db, now: Date, symbol: string): Promise<TalkStock | null> {
   const [c] = await sql<
-    { issuer_id: string; symbol: string; name: string }[]
-  >`select s.id issuer_id, i.symbol, s.name from desk.instruments i join desk.issuers s on s.id = i.issuer_id
+    { issuer_id: string; symbol: string; name: string; foreign: boolean }[]
+  >`select s.id issuer_id, i.symbol, s.name, i.security_type = 'adr' "foreign" from desk.instruments i join desk.issuers s on s.id = i.issuer_id
     where i.symbol = ${symbol} and i.valid_to is null and i.security_type in ('common','adr','unit','unknown') limit 1`;
   if (!c) return null;
   const [rows, links, stories, owners, papers] = await Promise.all([

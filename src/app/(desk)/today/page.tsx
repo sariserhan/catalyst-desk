@@ -5,7 +5,7 @@ import { Closeup } from "@/components/closeup";
 import { Forecast, reactionDay } from "@/components/forecast";
 import { dateTime, plainDay, usd, pct } from "@/components/format";
 import { Held } from "@/components/held";
-import { Facts, Section, StateTag } from "@/components/ui";
+import { Facts, Foreign, Section, StateTag } from "@/components/ui";
 import { etDate } from "@/domain/time";
 import { ready } from "@/server/db";
 import { ahead, appNow, card, cards, chart, lastVisit, position, quote, shell } from "@/server/queries";
@@ -114,7 +114,7 @@ export default async function Today() {
                 <ul className="space-y-4">
                   {rest.map((c) => (
                     <li key={c.event_id}>
-                      <StateTag state={c.state} />
+                      <StateTag state={c.state} /> {c.foreign && <Foreign />}
                       <p className="mt-1 text-sm">
                         <Link className="link font-medium" href={`/event/${c.event_id}`}>
                           {c.symbol}: {c.title}

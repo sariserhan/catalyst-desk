@@ -59,7 +59,10 @@ describe("captured public responses", () => {
       securityType("X American Depositary Shares", false),
       securityType("X Common Stock", false),
       securityType("X Something", false),
-    ]).toEqual(["warrant", "adr", "common", "unknown"]);
+      securityType("X N.V. - New York Registry Shares", false),
+      securityType("X Oyj - Warrants to purchase American Depositary Shares", false),
+      securityType("X Limited - Class C-1 ADS (ADW)", false),
+    ]).toEqual(["warrant", "adr", "common", "unknown", "adr", "warrant", "warrant"]);
   });
   it("takes a share type only from a clear statement", async () => {
     const row = (symbol: string, type: string) => ({ symbol, type, description: symbol }),

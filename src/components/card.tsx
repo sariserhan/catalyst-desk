@@ -4,7 +4,7 @@ import type { Card } from "@/server/queries";
 import { narrate } from "@/domain/narrate";
 import { ActionForm } from "./client";
 import { ago, dateTime, pct, STAGE, STATE, time, usd } from "./format";
-import { Facts, Guide, Points, StageTag, StateTag } from "./ui";
+import { Facts, Foreign, FOREIGN, Guide, Points, StageTag, StateTag } from "./ui";
 export const story = (c: Card) =>
   narrate({
     symbol: c.symbol,
@@ -70,6 +70,7 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
       <div className="flex flex-wrap items-center gap-2">
         <StateTag state={c.state} />
         <StageTag stage={c.stage} />
+        {c.foreign && <Foreign />}
       </div>
       <h1 className="mt-2">{n.headline}</h1>
       <p className="mt-1">
@@ -98,6 +99,7 @@ export function Lead({ c, children }: { c: Card; children?: React.ReactNode }) {
           The news is marked {(STAGE[c.stage]?.label ?? c.stage).toLowerCase()}, meaning {STAGE[c.stage]?.plain}.{" "}
           <strong className="font-semibold">What to do: {STATE[c.state]?.next.toLowerCase()}.</strong>
         </p>
+        {c.foreign && <p className="mt-1">{FOREIGN}</p>}
       </div>
       {children}
       <div className="mt-6 grid gap-6 md:grid-cols-2">

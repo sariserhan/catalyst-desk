@@ -24,7 +24,9 @@ export function Stocks({ list, folded = false }: { list: Stock[]; folded?: boole
             onClick={(e) => e.currentTarget.closest("details")?.removeAttribute("open")}
             className="block rounded-md px-2 py-1.5 leading-5 hover:bg-raised aria-[current]:bg-good-wash"
           >
-            <span className="block text-sm font-semibold">{s.symbol}</span>
+            <span className="block text-sm font-semibold">
+              {s.symbol} {s.foreign && <span className="text-xs font-normal text-soft">Foreign</span>}
+            </span>
             <span className="block truncate text-xs text-soft">{s.name}</span>
           </Link>
         </li>

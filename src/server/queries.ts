@@ -37,6 +37,7 @@ export async function shell() {
 export interface Stock {
   symbol: string;
   name: string;
+  foreign: boolean;
   /** Newest first, with stories that have run out last. */
   events: string[];
 }
@@ -47,7 +48,7 @@ export async function stocks(): Promise<Stock[]> {
   return cached<Stock[]>(
     sql,
     "stocks",
-    () => sql`select i.symbol, s.name, array_agg(e.id::text order by e.stage = 'expired', e.last_material_at desc, e.id desc) events
+    () => sql`select i.symbol, s.name, i.security_type = 'adr' "foreign", array_agg(e.id::text order by e.stage = 'expired', e.last_material_at desc, e.id desc) events
       from desk.events e join lateral (select instrument_id from desk.decisions where event_id = e.id and decided_at <= ${now} order by decided_at desc, id desc limit 1) d on true
       join desk.instruments i on i.id = d.instrument_id join desk.issuers s on s.id = e.issuer_id
       where e.first_detected_at <= ${now} and e.stage <> 'superseded' group by i.id, i.symbol, s.name order by i.symbol, i.id`,
@@ -57,7 +58,7 @@ const CARD = (
   sql: Db,
   now: Date,
 ) => sql`select d.id, d.event_id, d.instrument_id, d.decided_at, d.state, d.catalyst_score::float cs, d.catalyst_coverage::float cc, d.opportunity_score::float os, d.opportunity_coverage::float oc, d.components, d.features, d.inputs, d.blockers, d.plan, d.config_id, d.formula_version,
-  e.title, e.family, e.stage, e.direction, e.relation, e.first_public_at, e.public_time_verified, e.first_detected_at, e.last_material_at, e.recheck_at, e.milestone_at, e.counterparty, i.symbol, i.exchange, s.name issuer, s.id issuer_id, s.sector,
+  e.title, e.family, e.stage, e.direction, e.relation, e.first_public_at, e.public_time_verified, e.first_detected_at, e.last_material_at, e.recheck_at, e.milestone_at, e.counterparty, i.symbol, i.exchange, s.name issuer, s.id issuer_id, s.sector, i.security_type = 'adr' "foreign",
   q.bid::float, q.ask::float, q.last::float, q.at quote_at, q.feed quote_feed, (select array_agg(distinct o.tier) from desk.claims c join desk.documents x on x.id = c.document_id join desk.sources o on o.id = x.source_id where c.event_id = e.id) tiers, exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.pinned) pinned
   from desk.events e join lateral (select * from desk.decisions where event_id = e.id and decided_at <= ${now} order by decided_at desc, id desc limit 1) d on true join desk.instruments i on i.id = d.instrument_id join desk.issuers s on s.id = e.issuer_id left join lateral (select * from desk.quotes where instrument_id = i.id and at <= ${now} order by at desc limit 1) q on true`;
 export interface Card {
@@ -99,6 +100,8 @@ export interface Card {
   symbol: string;
   exchange: string;
   issuer: string;
+  /** The US certificate of a foreign company's shares, such as TSMC's. */
+  foreign: boolean;
   issuer_id: string;
   sector: string | null;
   bid: number | null;

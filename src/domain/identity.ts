@@ -12,6 +12,22 @@ export const companyKey = (s: string) => {
   // "Southern Company (The)" is filed name first.
   return key.replace(/ the$/, "") || key;
 };
+/** A foreign company's legal form, as in "ASML Holding N.V.". Headlines leave it out. */
+const FORM = /( (s a b de c v|s a c i f y a|s a a|s p a|s a|n v|b v|a s|a g|p l c|sociedad anonima|sa|nv|se|ag|ab|asa|oyj|tbk|publ))+$/;
+/** Foreign companies that headlines call something other than their registered name. */
+export const KNOWN_AS: Record<string, string[]> = {
+  TSM: ["TSMC", "Taiwan Semiconductor"],
+  PHG: ["Philips"],
+  BTI: ["British American Tobacco"],
+  NGG: ["National Grid"],
+  PBR: ["Petrobras"],
+  MT: ["ArcelorMittal"],
+  BUD: ["AB InBev"],
+  PSNY: ["Polestar"],
+};
+/** Short names that can only mean the company. */
+const COINED = new Set(["tsmc", "asml"]);
+export const foreignKey = (s: string) => companyKey(s).replace(FORM, "");
 /** Company names that are also everyday words. On their own they say nothing about who is meant. */
 const ORDINARY = new Set(
   "accelerant acuity adobe aether affirm alamo alight align allot alphabet alps amplitude apple avalon aware ball bandwidth banner bark beeline bill blackberry block bonk booking box braze bullish bumble cactus cadre calumet capstone carnival caterpillar cheer chevron chewy citizens city click coffee coherent compass corning costar crane crawford crocs crown dana dave decent deluxe diagnostics diodes dole donaldson dover dow dreamland eastern employers enact energizer enhanced equitable escalade eve everest exponent fermi figs flex fluent fluor fold forward fossil founder fox freedom frontdoor frontier frontline gaia gap gauzy genius goldmining grab graham grail grande grandstand griffon happen harmonic harrow hawkins hayward highway hippo hub huntsman hyperfine ibex ichor icon immersion innovate intelligent inter interface intrusion kestrel kirby largo lase lazard lear lemonade lindsay lineage lionheart lucid mara marsh match maximus meridian merlin mosaic nerdy neutron news nextdoor noodles nova opera oracle ouster outdoor owlet parsons pattern pearson penumbra people perimeter playboy plexus polaris pool popular porch post powerbank prog progressive quantum radian rectitude reformation reliance revolve rogers root rum scholastic seaboard seer silvia sinclair snail snap snowflake solana southern southland spire star stereotaxis stewards strategy stratum stride strive tapestry target team tidewater toast toro torrid tron troops universal upstart vantage vertex viking vince waters whirlpool wise woodward workday workhorse xylem yeti"
@@ -19,6 +35,11 @@ const ORDINARY = new Set(
     .concat([
       "healthcare services",
       "waste management",
+      ..."here sea nice sound hello gravity lion wave tim".split(" "),
+      "gold fields",
+      "x financial",
+      "up fintech",
+      "h world",
       "travel leisure",
       // AT&T, which must not be found in "look at T. Rowe Price".
       "at t",
@@ -138,7 +159,7 @@ export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] =
       if (tags.has(a.norm) || listed.has(a.norm)) m = { issuerId: a.issuerId, method: listed.has(a.norm) ? "exchange symbol" : "cashtag", status: "linked" };
     } else if (a.norm.length >= 3 && hay.includes(` ${a.norm} `)) {
       const everyday = ORDINARY.has(a.norm),
-        alone = !everyday && (a.norm.includes(" ") || a.norm.length >= 9),
+        alone = !everyday && (a.norm.includes(" ") || a.norm.length >= 9 || COINED.has(a.norm)),
         suffixed = [" inc ", " corp ", " corporation ", " plc ", ...(everyday ? [] : [" stock ", " shares "])].some((x) => hay.includes(` ${a.norm}${x}`));
       m = known.has(a.issuerId)
         ? { issuerId: a.issuerId, method: "name and ticker", status: "linked" }

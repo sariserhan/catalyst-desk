@@ -36,7 +36,7 @@ export async function runShadow(sql: Db, s: Snapshot, cfg: { id: string; params:
   >`
     select e.id, i.id instrument_id, e.stage, e.direction, e.first_public_at, e.first_detected_at, exists (select 1 from desk.claims c where c.event_id = e.id and c.stage in ('unverified','reported') and c.available_at <= ${s.now}) unconfirmed,
       exists (select 1 from desk.claims c join desk.documents d on d.id = c.document_id join desk.sources o on o.id = d.source_id where c.event_id = e.id and c.stage = 'confirmed' and o.tier = 'primary' and c.available_at <= ${s.now}) as primary
-    from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.security_type = 'common' and i.valid_to is null where e.first_detected_at <= ${s.now} and e.last_material_at > ${new Date(+s.now - 5 * 86_400_000)} and e.relation = 'direct'`;
+    from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.security_type in ('common','adr') and i.valid_to is null where e.first_detected_at <= ${s.now} and e.last_material_at > ${new Date(+s.now - 5 * 86_400_000)} and e.relation = 'direct'`;
   const of = (e: (typeof events)[number]): Trigger[] => {
     const m = s.items.get(e.instrument_id);
     return m ? [{ m, eventId: e.id, publicAt: e.first_public_at, order: +e.first_detected_at }] : [];

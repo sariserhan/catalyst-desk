@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { ago, dateTime } from "@/components/format";
 import { CountLines, Credit, driftText, MOOD, MoodBars, MoodKey, MoodTag, Reason, timesText, Where } from "@/components/talk";
 import { CongressList, Filings, InsiderList } from "@/components/trades";
-import { Out, Section, StageTag, Tag } from "@/components/ui";
+import { Foreign, FOREIGN, Out, Section, StageTag, Tag } from "@/components/ui";
 import { moodFrom, moodOf } from "@/domain/talk";
 import { ready } from "@/server/db";
 import { appNow } from "@/server/queries";
@@ -45,6 +45,12 @@ export default async function StockTalk({ params }: { params: Promise<{ symbol: 
         <h1>
           {s.symbol} <span className="font-normal text-soft">{s.name}</span>
         </h1>
+        {s.foreign && (
+          <div className="mt-2 max-w-prose text-sm">
+            <Foreign />
+            <p className="mt-1 text-soft">{FOREIGN}</p>
+          </div>
+        )}
       </div>
       <div className="grid gap-6 md:grid-cols-3">
         <Section title="How loud is it?">

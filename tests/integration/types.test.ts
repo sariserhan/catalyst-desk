@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { applyBatch, plainName } from "@/engine/apply";
-import { matchIssuers } from "@/domain/identity";
+import { foreignKey, matchIssuers } from "@/domain/identity";
+import { eligibility } from "@/domain/measures";
 import type { Db } from "@/server/db";
 import { testDatabase } from "./db";
 /** Listings whose exchange name does not say what kind of share they are. */
@@ -14,13 +15,20 @@ const NAMES: Record<string, string> = {
   GAIN: "Gladstone Investment Corporation",
   MINE: "Owner Reviewed Inc.",
   LATE: "Late Industry Inc.",
+  ASML: "ASML Holding N.V. - New York Registry Shares",
 };
 const directory = (day: number, over: Record<string, string> = {}) =>
   applyBatch(
     sql,
     {
-      directory: Object.entries(NAMES).map(([symbol, name]) => ({ symbol, name, exchange: "NYSE", securityType: over[symbol] ?? "unknown", bankrupt: false })),
-      records: 7,
+      directory: Object.entries(NAMES).map(([symbol, name]) => ({
+        symbol,
+        name,
+        exchange: "NYSE",
+        securityType: over[symbol] ?? (symbol === "ASML" ? "adr" : "unknown"),
+        bankrupt: false,
+      })),
+      records: 8,
       bytes: 0,
     },
     at(day),
@@ -31,7 +39,7 @@ const types = async () =>
   Object.fromEntries(
     (await sql<{ symbol: string; t: string }[]>`select symbol, security_type t from desk.instruments order by symbol`).map((r) => [r.symbol, r.t]),
   );
-const settled = { V: "common", TSM: "adr", AEXA: "unknown", ODDS: "unknown", GAIN: "unknown", MINE: "fund", LATE: "unknown" };
+const settled = { V: "common", TSM: "adr", AEXA: "unknown", ODDS: "unknown", GAIN: "unknown", MINE: "fund", LATE: "unknown", ASML: "adr" };
 beforeAll(async () => {
   ({ sql, drop } = await testDatabase());
   await directory(1);
@@ -45,6 +53,10 @@ it("settles what a second source states, but never a shell, an investment compan
   await say({ V: "common", TSM: "adr", AEXA: "common", ODDS: "common", GAIN: "common", MINE: "common", LATE: "common" }, 2);
   expect(await types()).toEqual(settled);
   expect(await sql`select a.norm from desk.aliases a join desk.instruments i on i.issuer_id = a.issuer_id where a.kind = 'name' order by 1`).toMatchObject([
+    { norm: "asml" },
+    { norm: "taiwan semiconductor" },
+    { norm: "taiwan semiconductor manufacturing" },
+    { norm: "tsmc" },
     { norm: "visa" },
   ]);
 });
@@ -81,6 +93,10 @@ it("keeps words about the shares out of a company's name", () => {
       "Orion Group Holdings, Inc. Common",
       "W. P. Carey Inc. REIT",
       "Star Holdings",
+      "America Movil, S.A.B. de C.V. American Depositary Shares (each representing the right to receive twenty (20) Series B Shares",
+      "Cemex, S.A.B. de C.V. Sponsored ADR",
+      "ADS-TEC ENERGY PLC",
+      "Koninklijke Philips N.V. NY Registry Shares",
     ].map(plainName),
   ).toEqual([
     "Arcos Dorados Holdings Inc.",
@@ -93,6 +109,10 @@ it("keeps words about the shares out of a company's name", () => {
     "Orion Group Holdings, Inc.",
     "W. P. Carey Inc.",
     "Star Holdings",
+    "America Movil, S.A.B. de C.V.",
+    "Cemex, S.A.B. de C.V.",
+    "ADS-TEC ENERGY PLC",
+    "Koninklijke Philips N.V.",
   ]);
 });
 it("finds AT&T by its ticker or full name, not in other people's words", () => {
@@ -106,4 +126,39 @@ it("finds AT&T by its ticker or full name, not in other people's words", () => {
     "linked",
     "quarantined",
   ]);
+});
+it("knows a foreign company by the name headlines use", () => {
+  expect(["ASML Holding N.V.", "Cemex, S.A.B. de C.V.", "Equinor ASA", "Genmab A/S", "Eco Wave Power Global AB (publ)", "Se"].map(foreignKey)).toEqual([
+    "asml",
+    "cemex",
+    "equinor",
+    "genmab",
+    "eco wave power global",
+    "se",
+  ]);
+});
+it("lets a foreign company through every check an American one passes, and nothing that is not a share of a company", () => {
+  const bars = Array.from({ length: 80 }, (_, i) => ({ date: `d${i}`, open: 100, high: 102, low: 99, close: 100, volume: 5_000_000 })),
+    judge = (securityType: string, volume = 1) =>
+      eligibility(
+        {
+          bars: bars.map((b) => ({ ...b, volume: b.volume * volume })),
+          securityType,
+          issuerStatus: "active",
+          active: true,
+          tradable: true,
+          unresolvedAction: false,
+          consolidated: true,
+        },
+        { minSessions: 60, minPrice: 10, minDollarVolume: 50_000_000 },
+      );
+  expect(["common", "adr", "fund", "unit", "warrant", "preferred", "right", "note", "unknown"].filter((t) => judge(t).eligible)).toEqual(["common", "adr"]);
+  expect(judge("adr", 0.01).reasons).toEqual(["dollar volume below minimum"]);
+});
+it("links a headline that says TSMC, but not everyday words that are also a company", () => {
+  const alias = (norm: string) => ({ issuerId: norm, kind: "name", norm }),
+    all = ["tsmc", "here", "up fintech"].map(alias),
+    linked = (text: string) => matchIssuers(text, all).flatMap((m) => (m.status === "linked" ? [m.issuerId] : []));
+  expect(linked("TSMC raises its spending plan")).toEqual(["tsmc"]);
+  expect(linked("Here stock pickers are propping up fintech")).toEqual([]);
 });

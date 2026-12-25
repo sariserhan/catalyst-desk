@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { ActionForm } from "@/components/client";
 import { dateTime, pct, STAGE, STATE, TIER, words } from "@/components/format";
-import { Mark, Out, Section, StageTag, StateTag } from "@/components/ui";
+import { Foreign, Mark, Out, Section, StageTag, StateTag } from "@/components/ui";
 import { moved } from "@/components/card";
 import { decodeFilter, encodeFilter, FAMILY, PRESETS, SECTORS, STAGES, STATES, TIERS, type Filter } from "@/domain/search";
 import { addCalendar, addEvidence, alertMove, applyFilter, deleteSearch, runSearch, saveSearch, watch } from "@/server/actions";
@@ -56,7 +56,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
   const [rows, saved, list] = await Promise.all([
     search(sql, now, f),
     sql`select id, name, filter from desk.saved_searches order by name`,
-    sql`select w.instrument_id, w.bucket, w.reason, w.pinned, w.live_slot, w.alert_move::float, i.symbol, s.name, s.sector from desk.watchlist w join desk.instruments i on i.id = w.instrument_id join desk.issuers s on s.id = i.issuer_id order by w.pinned desc, w.live_slot desc, w.priority desc`,
+    sql`select w.instrument_id, w.bucket, w.reason, w.pinned, w.live_slot, w.alert_move::float, i.symbol, s.name, s.sector, i.security_type = 'adr' "foreign" from desk.watchlist w join desk.instruments i on i.id = w.instrument_id join desk.issuers s on s.id = i.issuer_id order by w.pinned desc, w.live_slot desc, w.priority desc`,
   ]);
   return (
     <div className="space-y-8">
@@ -164,7 +164,8 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
                 <p>
                   <Link className="link font-medium" href={`/event/${c.event_id}`}>
                     {c.symbol}: {c.title}
-                  </Link>
+                  </Link>{" "}
+                  {c.foreign && <Foreign />}
                 </p>
                 {c.passage && (
                   <p className="mt-0.5 max-w-prose text-sm">
@@ -215,7 +216,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
                 {list.map((w) => (
                   <tr key={w.instrument_id}>
                     <td>
-                      <strong className="font-medium">{w.symbol}</strong> {w.name}
+                      <strong className="font-medium">{w.symbol}</strong> {w.name} {w.foreign && <Foreign />}
                       <span className="block text-soft">
                         {w.sector ?? "Sector unknown"}
                         {w.live_slot ? ", live prices" : w.alert_move ? ", no live prices yet, so the alert cannot go off" : ""}

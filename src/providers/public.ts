@@ -9,8 +9,9 @@ import type { Adapter, Batch, DirectoryRow, HaltRow } from "./types";
 export function securityType(name: string, etf: boolean): string {
   if (etf) return "fund";
   const n = name.toLowerCase();
-  if (/\b(american depositary|adrs?|ads)\b/.test(n)) return "adr";
-  if (/\bwarrants?\b/.test(n)) return "warrant";
+  // A warrant on foreign shares names those shares too.
+  if (/\b(warrants?|adw)\b/.test(n)) return "warrant";
+  if (/\b(american depositary|new york registry|adrs?|ads)\b/.test(n)) return "adr";
   if (/\brights?\b/.test(n)) return "right";
   if (/\bunits?\b/.test(n)) return "unit";
   if (/\b(preferred|preference|depositary shares?)\b/.test(n)) return "preferred";

@@ -15,6 +15,10 @@ export const Tag = ({ tone = "plain", children }: { tone?: Tone; children: React
 );
 export const StateTag = ({ state }: { state: string }) => <Tag tone={STATE[state]?.tone}>{STATE[state]?.label ?? state}</Tag>;
 export const StageTag = ({ stage }: { stage: string }) => <Tag tone={STAGE[stage]?.tone}>{STAGE[stage]?.label ?? stage}</Tag>;
+export const Foreign = () => <Tag>Foreign company</Tag>;
+/** What is different about a foreign company, for someone new to it. */
+export const FOREIGN =
+  "This is a foreign company. What trades here is a US version of its shares. Its home market trades while the US is closed, so the price can jump overnight, past the point where you planned to get out. It also files fewer reports in the US, so there may be less official proof of news.";
 /** `about` says in one or two plain sentences what the section is for. */
 export const Section = ({ title, children, aside, id, about }: { title: string; children: ReactNode; aside?: ReactNode; id?: string; about?: ReactNode }) => (
   <section id={id} className="card scroll-mt-4" aria-label={title}>

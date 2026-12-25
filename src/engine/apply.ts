@@ -1,4 +1,4 @@
-import { companyKey, norm } from "@/domain/identity";
+import { companyKey, foreignKey, KNOWN_AS, norm } from "@/domain/identity";
 import { etDate, etInstant, minutes, sessionsBetween, addDays } from "@/domain/time";
 import type { Batch, BarRow } from "@/providers/types";
 import type { Db, Tx } from "@/server/db";
@@ -200,6 +200,8 @@ function around(sentence: string, name: string) {
 export const plainName = (n: string) =>
   n
     .replace(/^D\/B\/A\s+/, "")
+    .replace(/[\s,]+((Spon\w+|Unsponsored) )?(American Deposit[ao]ry|ADRs?\b|ADS\b|(New York|NY) Registry|\(each represent).*$/i, "")
+    .replace(/^(.{6,}) \1$/, "$1")
     .replace(/[\s,]+(Class [A-C] )?((Common\s+St|Common$|Common New|Common \(|Cmn )|(Limited |Subordinate )?Voting Shares|Shares\b|Representing ).*$/i, "")
     .replace(/\s+(\(?REIT\)?|New|\(DE\))$/, "")
     .trim() || n;
@@ -207,25 +209,30 @@ export const plainName = (n: string) =>
 const SHELL = "\\m(acquisitions?|spac|blank check)\\M";
 /**
  * Gives listings the exchange file leaves unexplained the type a second source states. The owner's own review always wins.
- * Common stock also needs an operating company behind it: no shell, and an industry on file with the SEC, which investment companies lack.
+ * Shares that may be screened also need an operating company behind it: no shell, and an industry on file with the SEC, which investment companies lack.
  */
 async function settleTypes(tx: Tx, now: Date) {
   await tx`update desk.instruments i set security_type = t.type from (
-      select j.id, case when j.stated_type = 'common' and (s.kind <> 'operating' or s.name ~* ${SHELL} or coalesce(s.industry, '') not like 'SIC %') then 'unknown' else j.stated_type end type
+      select j.id, case when j.stated_type in ('common','adr') and (s.kind <> 'operating' or s.name ~* ${SHELL} or coalesce(s.industry, '') not like 'SIC %') then 'unknown' else j.stated_type end type
       from desk.instruments j join desk.issuers s on s.id = j.issuer_id
       where j.valid_to is null and j.stated_type is not null and not exists (select 1 from desk.type_exceptions e where e.instrument_id = j.id)) t
     where i.id = t.id and i.security_type <> t.type`;
-  // News is matched by name, and only common stock has one on file.
+  // News is matched by name. The exchange file only supplies one for listings it calls common stock.
   const nameless = await tx<
-    { issuer: string; name: string }[]
-  >`select distinct s.id issuer, s.name from desk.instruments i join desk.issuers s on s.id = i.issuer_id
-    where i.valid_to is null and i.stated_type = 'common' and i.security_type = 'common' and not exists (select 1 from desk.aliases a where a.issuer_id = s.id and a.kind = 'name' and a.valid_to is null)`;
+    { issuer: string; name: string; foreign: boolean }[]
+  >`select s.id issuer, s.name, bool_and(i.security_type = 'adr') "foreign" from desk.instruments i join desk.issuers s on s.id = i.issuer_id
+    where i.valid_to is null and (i.security_type = 'adr' or (i.stated_type = 'common' and i.security_type = 'common')) and not exists (select 1 from desk.aliases a where a.issuer_id = s.id and a.kind = 'name' and a.valid_to is null) group by s.id`;
   for (const n of nameless) {
     const name = plainName(n.name),
-      key = companyKey(name);
+      key = n.foreign ? foreignKey(name) : companyKey(name);
+    if (n.foreign && name !== n.name) await tx`update desk.issuers set name = ${name} where id = ${n.issuer}`;
     if (key.length >= 3)
       await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) values (${n.issuer}, 'name', ${name}, ${key}, 'directory', ${now}) on conflict do nothing`;
   }
+  const also = Object.entries(KNOWN_AS).flatMap(([symbol, names]) => names.map((name) => ({ symbol, name, key: norm(name) })));
+  await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select i.issuer_id, 'name', x.name, x.key, 'directory', ${now} from jsonb_to_recordset(${tx.json(also)}) as x(symbol text, name text, key text)
+    join desk.instruments i on i.symbol = x.symbol and i.valid_to is null and i.security_type = 'adr'
+    where not exists (select 1 from desk.aliases a where a.issuer_id = i.issuer_id and a.kind = 'name' and a.norm = x.key and a.valid_to is null) on conflict do nothing`;
 }
 async function applyTypes(sql: Db, types: NonNullable<Batch["types"]>, now: Date) {
   await sql.begin(async (tx) => {

@@ -514,7 +514,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
           sql,
           "common",
           () =>
-            sql`select s.cik, i.symbol from desk.issuers s join desk.instruments i on i.issuer_id = s.id where i.security_type = 'common' and i.valid_to is null order by i.symbol, s.cik`,
+            sql`select s.cik, i.symbol from desk.issuers s join desk.instruments i on i.issuer_id = s.id where i.security_type in ('common','adr') and i.valid_to is null order by i.symbol, s.cik`,
         ),
         watched = await sql<
           { issuerId: string; name: string }[]
@@ -523,7 +523,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
       const focus = await cached<(FocusRow & { bare: boolean })[]>(
           sql,
           "focus",
-          () => sql`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf", s.industry is null bare from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null and i.security_type = 'common'
+          () => sql`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf", s.industry is null bare from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null and i.security_type in ('common','adr')
           left join desk.watchlist w on w.instrument_id = i.id left join desk.eligibility g on g.instrument_id = i.id and g.eligible and g.as_of = (select max(as_of) from desk.eligibility)
           where w.instrument_id is not null or g.instrument_id is not null order by w.instrument_id is null, g.median_dollar_volume desc nulls last, i.symbol`,
         ),
@@ -532,7 +532,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
           sql,
           "others",
           () => sql`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf" from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null
-          where s.kind <> 'fund' and (i.security_type = 'unknown' or i.stated_type in ('common','adr','unit') or (i.security_type in ('common','unit') and exists (select 1 from desk.daily_bars b where b.instrument_id = i.id))) order by i.symbol`,
+          where s.kind <> 'fund' and (i.security_type = 'unknown' or i.stated_type in ('common','adr','unit') or (i.security_type in ('common','adr','unit') and exists (select 1 from desk.daily_bars b where b.instrument_id = i.id))) order by i.symbol`,
         ),
         untyped = await cached<{ symbol: string }[]>(
           sql,

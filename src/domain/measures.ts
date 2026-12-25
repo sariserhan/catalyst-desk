@@ -63,6 +63,8 @@ export function preferred(i: { marketCap: number | null; capAsOf: string | null;
   };
 }
 export const average = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+/** Shares that may be screened: ordinary ones, and the US certificates of a foreign company's shares. Mirrored in SQL as ('common','adr'). */
+const SCREENED = ["common", "adr"];
 export function eligibility(
   i: { bars: Bar[]; securityType: string; issuerStatus: string; active: boolean; tradable: boolean | null; unresolvedAction: boolean; consolidated: boolean },
   p: { minSessions: number; minPrice: number; minDollarVolume: number },
@@ -70,7 +72,7 @@ export function eligibility(
   const reasons: string[] = [],
     last = i.bars.at(-1);
   const dollar = i.bars.length >= 20 ? median(i.bars.slice(-20).map((b) => b.close * b.volume)) : null;
-  if (i.securityType !== "common") reasons.push(i.securityType === "unknown" ? "security type unresolved" : `security type is ${i.securityType}`);
+  if (!SCREENED.includes(i.securityType)) reasons.push(i.securityType === "unknown" ? "security type unresolved" : `security type is ${i.securityType}`);
   if (i.issuerStatus !== "active") reasons.push(i.issuerStatus === "unknown" ? "issuer status unresolved" : `issuer is ${i.issuerStatus}`);
   if (!i.active || i.tradable === false) reasons.push("not tradable");
   if (i.unresolvedAction) reasons.push("unresolved corporate action");
