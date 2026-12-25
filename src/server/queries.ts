@@ -5,7 +5,7 @@ import { SECTOR_ETF } from "@/engine/apply";
 import type { Filter } from "@/domain/search";
 import { loadSessions, loadSplits, onNewBasis } from "@/engine/market";
 import { guess, outlook } from "@/domain/outlook";
-import { ready, recordTransfer, type Db } from "./db";
+import { cached, ready, recordTransfer, type Db } from "./db";
 import { brief, stored } from "@/runner/analyst";
 import { env } from "./env";
 export async function appNow(sql: Db): Promise<Date> {
@@ -32,6 +32,25 @@ export async function shell() {
     ...x!,
     beatAge: x!.beat ? (+now - Date.parse(x!.beat.at)) / 1000 : null,
   };
+}
+export interface Stock {
+  symbol: string;
+  name: string;
+  /** Newest first, with stories that have run out last. */
+  events: string[];
+}
+/** Every stock with a story that was looked into. Entries replaced by a corrected one are left out. */
+export async function stocks(): Promise<Stock[]> {
+  const sql = await ready(),
+    now = await appNow(sql);
+  return cached<Stock[]>(
+    sql,
+    "stocks",
+    () => sql`select i.symbol, s.name, array_agg(e.id::text order by e.stage = 'expired', e.last_material_at desc, e.id desc) events
+      from desk.events e join lateral (select instrument_id from desk.decisions where event_id = e.id and decided_at <= ${now} order by decided_at desc, id desc limit 1) d on true
+      join desk.instruments i on i.id = d.instrument_id join desk.issuers s on s.id = e.issuer_id
+      where e.first_detected_at <= ${now} and e.stage <> 'superseded' group by i.id, i.symbol, s.name order by i.symbol, i.id`,
+  );
 }
 const CARD = (
   sql: Db,

@@ -6,6 +6,21 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signIn(page);
   const problems: string[] = [];
+  // The stock list is at the left edge on a wide screen and folded on a phone. Either way a stock opens its newest story.
+  const rail = page.getByRole("navigation", { name: "Stocks" }),
+    wide = info.project.name !== "mobile";
+  if (!wide) await page.locator("summary", { hasText: /^Stocks/ }).click();
+  await rail.getByRole("link", { name: /^ZALD/ }).click();
+  await expect(page).toHaveURL(/\/event\/\d+$/);
+  if (wide) {
+    await expect(rail.getByRole("link", { name: /^ZALD/ })).toHaveAttribute("aria-current", "page");
+    expect((await rail.boundingBox())!.x).toBe(0);
+    // The page used to be 1152px wide and centred. Its right edge must not have moved.
+    const main = (await page.getByRole("main").boundingBox())!,
+      view = await page.evaluate(() => document.documentElement.clientWidth);
+    expect(Math.abs(main.x + main.width - (view + 1152) / 2)).toBeLessThan(1);
+  } else await expect(rail).toBeHidden();
+  await page.goto("/");
   const event = await page.getByRole("link", { name: "See the evidence" }).getAttribute("href");
   await page.goto(event!);
   await expect(page.getByText("thinks the $ZALD order is bigger")).toBeVisible();
