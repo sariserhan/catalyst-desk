@@ -32,12 +32,14 @@ export const KNOWN_AS: Record<string, string[]> = {
   FMX: ["FEMSA"],
   ZGN: ["Zegna"],
   BP: ["BP plc"],
+  // Written "AT&T" in headlines, which is read as one word below.
+  T: ["ATT"],
 };
 /** Words found in headlines about anything at all. Without the company's ticker they are not even worth asking you about. */
 const EMPTY = new Set(["here", "sea", "nice", "sound", "hello", "gravity", "ing"]);
 /** Short names that can only mean the company. */
 const COINED = new Set(
-  "tsmc asml bbva spotify shopify novartis embraer globant aercap criteo gerdau qiagen nebius alibaba ericsson nokia infosys sanofi unilever vodafone equinor netease baidu".split(
+  "tsmc asml bbva spotify shopify novartis embraer globant aercap criteo gerdau qiagen nebius alibaba ericsson nokia infosys sanofi unilever vodafone equinor netease baidu altria pdd att".split(
     " ",
   ),
 );
@@ -166,7 +168,7 @@ export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] =
     listed = set(text.matchAll(/\((?:NASDAQ|NYSE|Nasdaq)(?:GS|GM|CM)?\s*:\s*([A-Z.]{1,6})\)/g)),
     beside = set(text.matchAll(/\(([A-Z]{1,5}(?:\.[A-Z])?)\)/g)),
     filed = new Set(about.map(norm)),
-    hay = ` ${norm(text)} `,
+    hay = ` ${norm(text.replace(/\bAT&T\b/g, "ATT"))} `,
     found = new Map<string, Match>(),
     owners = new Map<string, Set<string>>(),
     known = new Set<string>();

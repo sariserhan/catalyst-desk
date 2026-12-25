@@ -129,13 +129,12 @@ it("finds AT&T by its ticker or full name, not in other people's words", () => {
   const aliases = [
       { issuerId: "att", kind: "name", norm: "at t" },
       { issuerId: "att", kind: "symbol", norm: "t" },
+      { issuerId: "att", kind: "name", norm: "att" },
     ],
     status = (text: string) => matchIssuers(text, aliases)[0]?.status;
-  expect(["AT&T Inc. raises its dividend", "AT&T (T) raises its dividend", "A look at T. Rowe Price funds"].map(status)).toEqual([
-    "linked",
-    "linked",
-    "quarantined",
-  ]);
+  expect(
+    ["AT&T Inc. raises its dividend", "AT&T (T) raises its dividend", "Goldman raises its AT&T target", "A look at T. Rowe Price funds"].map(status),
+  ).toEqual(["linked", "linked", "linked", "quarantined"]);
 });
 it("knows a foreign company by the name headlines use", () => {
   expect(
