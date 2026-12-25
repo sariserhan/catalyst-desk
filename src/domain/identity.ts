@@ -48,6 +48,7 @@ const ORDINARY = new Set(
       "best buy",
     ]),
 );
+export const everyday = (name: string) => ORDINARY.has(name);
 /** Links are addresses, not mentions: a shopping link does not make a post about the shop. */
 export const withoutLinks = (s: string) =>
   s

@@ -90,3 +90,6 @@ export const words = (s: string) => {
   const x = s.replaceAll("_", " ");
   return x[0]!.toUpperCase() + x.slice(1);
 };
+const TURN: Record<string, string> = { customer: "supplier", supplier: "customer" };
+/** A stored link says what the second company is to the first. On the second company's page it is read the other way round. */
+export const roleOf = (r: { kind: string; outward: boolean }) => (r.outward ? r.kind : (TURN[r.kind] ?? r.kind));

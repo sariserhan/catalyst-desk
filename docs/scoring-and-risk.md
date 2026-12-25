@@ -79,3 +79,10 @@ Events later found to be misread or duplicated are marked superseded and left ou
 What can still mislead you: IEX quotes stand in for the national market, dated expectations are rarely available for free, the event calendar is incomplete, and a few good weeks prove nothing.
 
 Social posts are leads only. See the SEC's page on [social media stock scams](https://www.investor.gov/introduction-investing/general-resources/news-alerts/alerts-bulletins/investor-bulletins/social-media-stock-scams).
+
+## Dates and company links
+
+- **Earnings inside the hold block a new trade.** The expected date from Finnhub counts, even before the company confirms it. "Downside exposure" earns full credit only when the company's next earnings date is known, because an empty calendar proves nothing. Other surprises, such as drug decisions, can still be missing.
+- **Results due before the open** stop blocking that day once a confirmed report from the company has been seen.
+- **News travels one step.** Confirmed news about a company's named customer or supplier creates an unverified lead for the company that depends on it. It can never be a paper candidate by itself. At most five companies are followed for each story. Insider filings, staff changes, buybacks and competitors are not followed.
+- **Links from an annual report** count as verified because the company itself states them. The reading is automatic, so each link shows its sentence and can be marked wrong. Your mark is never overwritten.

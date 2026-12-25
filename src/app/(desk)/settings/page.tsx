@@ -83,7 +83,8 @@ export default async function Settings() {
     sql`select id, name, url, tier from desk.sources where added_by = 'owner' and connector = 'announcements' and enabled order by name`,
     sql`select m.document_id::text doc, m.issuer_id, d.title, d.url, s.name from desk.document_issuers m join desk.documents d on d.id = m.document_id join desk.issuers s on s.id = m.issuer_id where m.status = 'quarantined' and d.deleted_at is null order by d.id desc limit 15`,
     sql`select i.symbol, t.security_type, t.note, t.reviewed_at from desk.type_exceptions t join desk.instruments i on i.id = t.instrument_id order by t.reviewed_at desc limit 20`,
-    sql`select c.id, c.title, c.on_date::text, c.projected, c.binary_risk, c.source_url, c.added_by, i.symbol from desk.calendar_events c left join desk.instruments i on i.issuer_id = c.issuer_id and i.valid_to is null where c.cancelled_at is null and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + 30 * 864e5))} order by c.on_date limit 40`,
+    sql`select c.id, c.title, c.on_date::text, c.projected, c.binary_risk, c.source_url, c.added_by, i.symbol from desk.calendar_events c left join lateral (select id, symbol from desk.instruments where issuer_id = c.issuer_id and valid_to is null order by security_type = 'common' desc, symbol limit 1) i on true where c.cancelled_at is null
+      and (c.added_by <> 'finnhub' or exists (select 1 from desk.watchlist w where w.instrument_id = i.id) or exists (select 1 from desk.events e where e.issuer_id = c.issuer_id and e.stage not in ('superseded','expired'))) and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + 30 * 864e5))} order by c.on_date, c.added_by = 'finnhub', i.symbol limit 40`,
     sql<{ value: string[] }[]>`select value from desk.settings where key = 'sectors'`,
     modelStatus(e),
     sql`select (select count(*)::int from desk.jobs where status = 'queued') queued, (select count(*)::int from desk.fetch_runs where started_at > ${new Date(+now - 864e5)}) runs, (select coalesce(sum(bytes), 0)::float from desk.fetch_runs where started_at > ${new Date(+now - 864e5)}) bytes`,
@@ -301,7 +302,7 @@ export default async function Settings() {
                     {x.symbol} <Out href={x.source_url}>{x.title}</Out>
                     <span className="block text-soft">
                       {plainDay(x.on_date)}
-                      {x.projected ? ", projected" : ""}
+                      {x.projected ? ", expected" : ""}
                       {x.binary_risk ? ". Can gap either way" : ""}
                     </span>
                   </span>
@@ -317,7 +318,8 @@ export default async function Settings() {
             <p className="text-sm text-soft">No dated events recorded.</p>
           )}
           <p className="mt-2 text-sm text-soft">
-            Dates come from issuer announcements and your entries. This list is not complete.{" "}
+            The first 40 for stocks you watch or that are in the news. Earnings dates come from Finnhub and can move until the company confirms them. Other
+            dates come from company announcements and your entries, so some are missing.{" "}
             <a className="link" href="/search#add">
               Add one
             </a>

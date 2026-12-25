@@ -1,5 +1,5 @@
 import { companyKey, norm } from "@/domain/identity";
-import { etDate, minutes, sessionsBetween, addDays } from "@/domain/time";
+import { etDate, etInstant, minutes, sessionsBetween, addDays } from "@/domain/time";
 import type { Batch, BarRow } from "@/providers/types";
 import type { Db } from "@/server/db";
 import { ingestDocuments } from "./ingest";
@@ -80,6 +80,8 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
     await sql`update desk.issuers set industry = ${p.sic ? `SIC ${p.sic}` : "Not assigned"}, sector = coalesce(${sectorFromSic(p.sic)}, sector), kind = case when ${p.sic} = '6770' then 'spac' else kind end where cik = ${p.cik}`;
   if (b.caps?.length)
     await sql`update desk.issuers s set market_cap = x.value, market_cap_as_of = x."asOf" from jsonb_to_recordset(${sql.json(b.caps as never)}) as x(symbol text, value numeric, "asOf" date), desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
+  if (b.earnings?.length) await applyEarnings(sql, b.earnings, now);
+  if (b.links?.length) await applyLinks(sql, b.links, now);
   if (b.sessions?.length)
     await sql`insert into desk.sessions ${sql(b.sessions.map((s) => ({ session_date: s.date, open_at: s.openAt, close_at: s.closeAt, early_close: minutes(s.openAt, s.closeAt) < 390, source: "exchange" })))}
     on conflict (session_date) do update set open_at = excluded.open_at, close_at = excluded.close_at, early_close = excluded.early_close, source = excluded.source`;
@@ -136,6 +138,59 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
     events.push(...(await ingestDocuments(sql, source, ready, now)).events);
   }
   return [...new Set(events)];
+}
+const WHEN = { before: ", before the market opens", after: ", after the market closes" };
+/** Replaces the provider's coming dates with its newest list. A date from the company itself, or from the owner, takes the place of the provider's. */
+async function applyEarnings(sql: Db, rows: NonNullable<Batch["earnings"]>, now: Date) {
+  const today = etDate(now),
+    data = rows
+      .filter((r) => r.date >= today)
+      .map((r) => ({
+        symbol: r.symbol,
+        date: r.date,
+        title: `Earnings report${r.when ? WHEN[r.when] : ""}`,
+        at: r.when === "before" ? etInstant(r.date, 9, 30) : null,
+      }));
+  await sql`with coming as (select distinct on (i.issuer_id, x.date) i.issuer_id, x.date, x.title, x.at
+      from jsonb_to_recordset(${sql.json(data as never)}) as x(symbol text, date date, title text, at timestamptz) join desk.instruments i on i.symbol = x.symbol and i.valid_to is null
+      where not exists (select 1 from desk.calendar_events o where o.issuer_id = i.issuer_id and o.added_by <> 'finnhub' and o.binary_risk and o.cancelled_at is null
+        and (o.kind = 'earnings' or o.title ~* 'earnings|results') and abs(o.on_date - x.date) <= 14) order by i.issuer_id, x.date, x.at nulls last, x.title),
+    gone as (update desk.calendar_events c set cancelled_at = ${now}, cancelled_by = 'provider' where c.added_by = 'finnhub' and c.cancelled_at is null and c.on_date >= ${today}
+      and not exists (select 1 from coming x where x.issuer_id = c.issuer_id and x.date = c.on_date and x.title = c.title))
+    insert into desk.calendar_events (issuer_id, kind, title, on_date, at, projected, binary_risk, source_url, added_by, available_at)
+      select issuer_id, 'earnings', title, date, at, true, true, 'https://finnhub.io/docs/api/earnings-calendar', 'finnhub', ${now} from coming
+      on conflict (issuer_id, kind, on_date, title) do update set cancelled_at = null, cancelled_by = null, available_at = excluded.available_at where calendar_events.cancelled_by = 'provider'`;
+}
+/** What the company that filed the report is to the company it names. */
+const TURNED = { customer: "supplier", supplier: "customer", competitor: "competitor" } as const;
+/**
+ * News about a named customer or supplier can reach the company that depends on it, so each link runs from the named company to the filer.
+ * The filer's own report is an original source, so those two count as verified. A competitor is only a lead. The owner's review is never overwritten.
+ */
+async function applyLinks(sql: Db, rows: NonNullable<Batch["links"]>, now: Date) {
+  const data = rows.map((r) => ({
+    cik: r.cik,
+    named: r.issuerId,
+    kind: TURNED[r.kind],
+    effect: r.kind === "competitor" ? "unclear" : "same",
+    status: r.kind === "competitor" ? "lead" : "verified",
+    url: r.url,
+    filed: r.filed,
+    mechanism: `names ${r.name} as a ${r.kind}: "${r.sentence.length > 320 ? around(r.sentence, r.name) : r.sentence}"`,
+  }));
+  await sql`insert into desk.relationships (from_issuer, to_issuer, kind, mechanism, effect, source_url, stated_on, status, available_at)
+    select distinct on (x.named, s.id, x.kind) x.named, s.id, x.kind, s.name || ' ' || x.mechanism, x.effect, x.url, x.filed, x.status, ${now}
+    from jsonb_to_recordset(${sql.json(data as never)}) as x(cik text, named text, kind text, effect text, status text, url text, filed date, mechanism text)
+    join desk.issuers s on s.cik = x.cik join desk.issuers n on n.id = x.named where s.id <> x.named order by x.named, s.id, x.kind
+    on conflict (from_issuer, to_issuer, kind) do update set mechanism = excluded.mechanism, source_url = excluded.source_url, stated_on = excluded.stated_on
+      where relationships.reviewed_at is null and relationships.stated_on < excluded.stated_on`;
+}
+/** A long list of names is cut to the part around the one that matters. */
+function around(sentence: string, name: string) {
+  const at = sentence.indexOf(name),
+    from = Math.max(0, at - 160),
+    to = Math.min(sentence.length, at + name.length + 120);
+  return `${from ? "…" : ""}${sentence.slice(from ? sentence.indexOf(" ", from) + 1 : 0, to < sentence.length ? sentence.lastIndexOf(" ", to) : to)}${to < sentence.length ? "…" : ""}`;
 }
 async function applyDirectory(sql: Db, rows: NonNullable<Batch["directory"]>, now: Date) {
   const day = etDate(now).replaceAll("-", ""),

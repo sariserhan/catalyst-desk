@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { Lead, PaperPreview, Scores, story, Watch } from "@/components/card";
+import { Closeup } from "@/components/closeup";
 import { Forecast, reactionDay } from "@/components/forecast";
 import { dateTime, plainDay, usd, pct } from "@/components/format";
 import { Held } from "@/components/held";
 import { Facts, Section, StateTag } from "@/components/ui";
 import { etDate } from "@/domain/time";
 import { ready } from "@/server/db";
-import { ahead, appNow, card, cards, lastVisit, position, quote, shell } from "@/server/queries";
+import { ahead, appNow, card, cards, chart, lastVisit, position, quote, shell } from "@/server/queries";
 export default async function Today() {
   const sql = await ready(),
     now = await appNow(sql),
@@ -20,9 +21,11 @@ export default async function Today() {
       .filter((c, i, a) => a.findIndex((x) => x.symbol === c.symbol) === i)
       .slice(0, 2),
     qualifies = lead?.state === "paper_candidate";
-  const [daily, upcoming, changes, hq] = await Promise.all([
+  const [daily, points, upcoming, changes, hq] = await Promise.all([
     lead ? ahead(sql, lead.instrument_id, now) : null,
-    sql`select c.title, c.on_date::text, c.binary_risk, i.symbol from desk.calendar_events c join desk.instruments i on i.issuer_id = c.issuer_id and i.valid_to is null where c.cancelled_at is null and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + 14 * 864e5))} order by c.on_date limit 5`,
+    lead ? chart(sql, lead.instrument_id, now, lead.first_public_at ?? lead.first_detected_at) : [],
+    sql`select c.title, c.on_date::text, c.projected, c.binary_risk, i.symbol from desk.calendar_events c join lateral (select id, symbol from desk.instruments where issuer_id = c.issuer_id and valid_to is null order by security_type = 'common' desc, symbol limit 1) i on true where c.cancelled_at is null
+      and (c.added_by <> 'finnhub' or exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.bucket <> 'upcoming') or exists (select 1 from desk.events e where e.issuer_id = c.issuer_id and e.stage not in ('superseded','expired'))) and c.available_at <= ${now} and c.on_date between ${etDate(now)} and ${etDate(new Date(+now + 14 * 864e5))} order by c.on_date, c.added_by = 'finnhub', i.symbol limit 5`,
     sql`select t.at, t.to_stage, e.id, e.title, i.symbol from desk.event_transitions t join desk.events e on e.id = t.event_id join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where t.at <= ${now} and t.at > ${since} and e.relation = 'direct' order by t.id desc limit 5`,
     held ? quote(sql, held.instrument_id, now) : null,
   ]);
@@ -76,6 +79,11 @@ export default async function Today() {
                   news={reactionDay(lead.first_public_at ?? lead.first_detected_at)}
                   merger={lead.family === "merger"}
                 />
+              </Section>
+            </div>
+            <div className="mt-6">
+              <Section title="The hours around the news" about="Whether the price moved when the news came out.">
+                <Closeup c={lead} points={points} />
               </Section>
             </div>
             <div className="mt-4 space-y-2">
@@ -142,9 +150,10 @@ export default async function Today() {
                 <ul className="space-y-2 text-sm">
                   {upcoming.map((u, i) => (
                     <li key={i}>
-                      {u.title}
+                      {u.symbol}: {u.title}
                       <span className="block text-soft">
                         {plainDay(u.on_date)}
+                        {u.projected ? ", expected" : ""}
                         {u.binary_risk ? ". Can gap either way" : ""}
                       </span>
                     </li>

@@ -297,6 +297,28 @@ export async function addCalendar(_: Result, f: FormData): Promise<Result> {
   await sql`insert into desk.calendar_events (issuer_id, kind, title, on_date, projected, binary_risk, source_url, added_by, available_at) values (${i.issuer_id}, 'owner', ${title}, ${day}, ${f.get("projected") === "on"}, ${f.get("binary") === "on"}, ${url}, 'owner', ${now}) on conflict do nothing`;
   return done("Added to the calendar");
 }
+/** The owner adds a sourced link by hand. It runs from the other company to this one: news there may matter here. */
+export async function addRelationship(_: Result, f: FormData): Promise<Result> {
+  const { sql, now } = await owner(),
+    symbol = text(f, "symbol", 10).toUpperCase(),
+    kind = z.enum(["customer", "supplier", "competitor", "owner", "industry"]).parse(text(f, "kind")),
+    why = text(f, "why", 300),
+    day = text(f, "day"),
+    url = httpUrl(text(f, "url")),
+    here = text(f, "issuer", 120);
+  if (!why || !url || !z.iso.date().safeParse(day).success || day > etDate(now))
+    return { error: "A reason, a source link and the date it was stated are needed" };
+  const [i] = await sql<{ issuer_id: string }[]>`select issuer_id from desk.instruments where symbol = ${symbol} and valid_to is null`,
+    [h] = await sql`select 1 from desk.issuers where id = ${here}`;
+  if (!i || !h) return { error: "Unknown symbol" };
+  if (i.issuer_id === here) return { error: "That is this company" };
+  // The form asks what the other company is to this one. The stored link says what this one is to the other.
+  const turned = kind === "customer" ? "supplier" : kind === "supplier" ? "customer" : kind;
+  await sql`insert into desk.relationships (from_issuer, to_issuer, kind, mechanism, effect, source_url, stated_on, status, reviewed_at, available_at)
+    values (${i.issuer_id}, ${here}, ${turned}, ${why}, ${["customer", "supplier"].includes(kind) ? "same" : "unclear"}, ${url}, ${day}, 'verified', ${now}, ${now})
+    on conflict (from_issuer, to_issuer, kind) do update set mechanism = excluded.mechanism, source_url = excluded.source_url, stated_on = excluded.stated_on, status = 'verified', reviewed_at = excluded.reviewed_at`;
+  return done("Link added");
+}
 export async function relationship(_: Result, f: FormData): Promise<Result> {
   const { sql, now } = await owner(),
     status = z.enum(["verified", "disputed", "stale", "rejected"]).parse(text(f, "status"));
@@ -586,6 +608,6 @@ export async function saveSectors(_: Result, f: FormData): Promise<Result> {
 }
 export async function cancelCalendar(_: Result, f: FormData): Promise<Result> {
   const { sql, now } = await owner();
-  await sql`update desk.calendar_events set cancelled_at = ${now} where id = ${id.parse(text(f, "id"))}`;
+  await sql`update desk.calendar_events set cancelled_at = ${now}, cancelled_by = 'owner' where id = ${id.parse(text(f, "id"))}`;
   return done("Removed from the calendar");
 }

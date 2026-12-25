@@ -2,11 +2,13 @@ import { notFound } from "next/navigation";
 import { ActionForm } from "@/components/client";
 import { Lead, PaperPreview, Scores, Watch } from "@/components/card";
 import { LocalAnalysis } from "@/components/analysis";
-import { Lines, PriceChart } from "@/components/charts";
+import { Lines } from "@/components/charts";
+import { Closeup } from "@/components/closeup";
 import { Forecast, reactionDay } from "@/components/forecast";
 import { big, dateTime, pct, plainDay, TIER, time, usd, words } from "@/components/format";
+import { Related } from "@/components/related";
 import { Facts, Guide, Out, Section, StageTag, StateTag, Tag } from "@/components/ui";
-import { annotate, correctCompany, refreshEvent, relationship } from "@/server/actions";
+import { annotate, correctCompany, refreshEvent } from "@/server/actions";
 import { ready } from "@/server/db";
 import { env } from "@/server/env";
 import { modelReady } from "@/server/local-model";
@@ -157,27 +159,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
         id="reaction"
         about="A close-up of the hours around the news. It shows whether the news moved the price, or the whole market was moving anyway."
       >
-        <PriceChart
-          title={`${c.symbol}, 15-minute closes`}
-          points={points}
-          baseline={c.inputs.baseline?.price ?? null}
-          marks={[
-            ...(c.first_public_at ? [{ t: +c.first_public_at, label: "Published", tone: "open" as const }] : []),
-            { t: +c.first_detected_at, label: "First seen", tone: "good" as const },
-          ]}
-        />
-        {points.length > 1 && (
-          <div className="mt-3">
-            <Guide
-              items={[
-                ["The dark line", "The price every 15 minutes. Nights and weekends are left out."],
-                ["The dashed line", "The price just before the news. Above it means the stock gained since then."],
-                ["Published and First seen", "When the news came out, and when this app noticed it."],
-                ["What to look for", "A quick rise that holds is a good sign. A spike that drops back to the dashed line means the market shrugged it off."],
-              ]}
-            />
-          </div>
-        )}
+        <Closeup c={c} points={points} />
         {moves.length > 0 ? (
           <div className="mt-6">
             <Lines title={`Change since ${c.first_public_at ? "the release" : "it was first seen"}, against the market`} unit="pct" series={moves} />
@@ -255,39 +237,11 @@ export default async function Event({ params }: { params: Promise<{ id: string }
             ))}
           </ol>
         </Section>
-        <Section title="Related companies" about="Suppliers, customers or rivals that the same news could affect.">
-          {d.related.length ? (
-            <ul className="space-y-3 text-sm">
-              {d.related.map((r) => (
-                <li key={r.id}>
-                  <span className="font-medium">
-                    {r.symbol} {r.name}
-                  </span>
-                  , {r.kind} {r.status === "verified" ? <Tag tone="good">Verified</Tag> : <Tag tone="open">{words(r.status)}</Tag>}
-                  <span className="block">
-                    <Out href={r.source_url}>{r.mechanism}</Out>
-                    {r.stated_on ? `, ${plainDay(r.stated_on)}` : ""}
-                  </span>
-                  <ActionForm action={relationship} className="mt-1 flex flex-wrap items-center gap-2">
-                    <input type="hidden" name="id" value={r.id} />
-                    <label className="sr-only" htmlFor={`rel${r.id}`}>
-                      Review status for {r.name}
-                    </label>
-                    <select id={`rel${r.id}`} name="status" className="field w-32" defaultValue={r.status === "lead" ? "verified" : r.status}>
-                      {["verified", "disputed", "stale", "rejected"].map((x) => (
-                        <option key={x} value={x}>
-                          {words(x)}
-                        </option>
-                      ))}
-                    </select>
-                    <button className="btn">Save</button>
-                  </ActionForm>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-soft">No sourced relationships recorded.</p>
-          )}
+        <Section
+          title="Related companies"
+          about="Customers, suppliers and competitors, mostly from annual reports. Big news at a customer or supplier can matter here too, so the app looks into it. News at a competitor is not followed."
+        >
+          <Related rows={d.related as never} issuer={c.issuer_id} name={c.issuer} />
         </Section>
         <Section title="Next 30 days" about="Dates already known for this company. Prices can jump on them.">
           {d.calendar.length ? (
@@ -295,7 +249,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
               {d.calendar.map((x, i) => (
                 <li key={i}>
                   <Out href={x.source_url}>{x.title}</Out>, {plainDay(x.on_date)}
-                  {x.projected ? " (projected)" : ""}
+                  {x.projected ? " (expected, not confirmed by the company)" : ""}
                 </li>
               ))}
             </ul>

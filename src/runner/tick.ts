@@ -1,3 +1,4 @@
+import { businessLinks, nameIndex, reportText, type Names } from "@/domain/links";
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { subjectsOf } from "@/domain/identity";
@@ -268,10 +269,12 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
           () => sql`select s.cik from desk.issuers s where s.cik is not null and s.industry is null and s.kind <> 'fund' order by s.cik limit 100`,
         ),
         aliases = await loadAliases(sql);
+      let names: Names | undefined;
       const base = {
         focus: [...focus],
         unprofiled: [...new Set([...focus.flatMap((f) => (f.bare && f.cik ? [f.cik] : [])), ...bare.map((b) => b.cik)])],
         mentions: (t: string) => subjectsOf(t, "", aliases, false).some((m) => m.status === "linked"),
+        named: (report: string) => businessLinks(reportText(report), (names ??= nameIndex(aliases)), ""),
         busy: state.phase === "open",
         fetch: o.fetch ?? safeFetch,
         env: o.env,

@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { etDate, etInstant, settledSession } from "@/domain/time";
+import { addDays, etDate, etInstant, settledSession } from "@/domain/time";
 import type { DocumentInput } from "@/engine/ingest";
 import { Throttle } from "@/runner/quota";
 import { ProviderError, type Fetched } from "./http";
 import { parseFeed, parseJson, parseXml, plain, safeLink } from "./parse";
-import type { ActionRow, Adapter, BarRow, Batch, Context, FactRow, QuoteRow } from "./types";
+import type { ActionRow, Adapter, BarRow, Batch, Context, EarningsRow, FactRow, QuoteRow } from "./types";
 
 // --- SEC EDGAR ---
 const secPace = new Throttle(2, 1_000);
@@ -118,6 +118,75 @@ const secMap: Adapter = {
   },
 };
 const submissions = z.object({ sic: z.string() });
+const filings = z.object({
+  filings: z.object({
+    recent: z.object({
+      form: z.array(z.string()),
+      accessionNumber: z.array(z.string()),
+      primaryDocument: z.array(z.string()),
+      filingDate: z.array(z.string()),
+    }),
+  }),
+});
+/** The newest annual report in a company's filing list. */
+export function latestAnnual(body: string, cik: string): { url: string; filed: string } | null {
+  const r = parseJson(body, filings).filings.recent,
+    i = r.form.findIndex((f) => /^(10-K|20-F|40-F)$/.test(f)),
+    file = r.primaryDocument[i],
+    filed = r.filingDate[i];
+  if (i < 0 || !file || !filed || !/^[\w-]+(\.[\w-]+)*\.html?$/i.test(file) || !/^\d{4}-\d{2}-\d{2}$/.test(filed)) return null;
+  return { url: `https://www.sec.gov/Archives/edgar/data/${Number(cik)}/${r.accessionNumber[i]!.replace(/\D/g, "")}/${file}`, filed };
+}
+/** Companies whose reports are read, watched ones first, and how long before looking for a newer report. */
+const REPORTS = 400,
+  REREAD_DAYS = 90;
+const secLinks: Adapter = {
+  id: "sec_links",
+  label: "SEC annual reports",
+  everyS: 300,
+  priority: 7,
+  needs: ["SEC_USER_AGENT"],
+  coverage: "Customers, suppliers and competitors named in annual reports. Watched companies first",
+  terms: "Public filings, same limit of 2 requests a second",
+  async run(c) {
+    const day = etDate(c.now),
+      old = addDays(day, -REREAD_DAYS),
+      wanted = [...new Set((c.focus ?? []).flatMap((f) => f.cik ?? []))].slice(0, REPORTS),
+      read = Object.fromEntries(Object.entries((c.cursor.read as Record<string, string>) ?? {}).filter(([k]) => wanted.includes(k))),
+      todo = wanted.filter((k) => !read[k] || read[k] <= old).slice(0, c.busy ? 1 : 6),
+      links: NonNullable<Batch["links"]> = [],
+      notes: string[] = [];
+    let bytes = 0;
+    for (const cik of todo) {
+      // A large report takes a while, so leave room for the rest of the pass.
+      if (Date.now() > c.deadline - 20_000) break;
+      try {
+        const list = await sec(c, `https://data.sec.gov/submissions/CIK${cik}.json`, 10_000_000),
+          annual = latestAnnual(list.body, cik);
+        bytes += list.bytes;
+        if (annual) {
+          const r = await sec(c, annual.url, 25_000_000);
+          bytes += r.bytes;
+          for (const m of c.named?.(r.body) ?? []) links.push({ cik, ...m, ...annual });
+        }
+        read[cik] = day;
+      } catch (e) {
+        if (e instanceof ProviderError && ["rate_limited", "denied", "blocked"].includes(e.kind)) throw e;
+        if (e instanceof ProviderError && (e.status === 404 || e.kind === "too_large" || e.kind === "malformed")) read[cik] = day;
+        else notes.push(`${cik}: could not be read`);
+      }
+    }
+    return {
+      links,
+      bytes,
+      records: links.length,
+      notes,
+      cursor: { read },
+      unchanged: !todo.length,
+      ...(todo.length || !wanted.length ? {} : { againS: 21_600 }),
+    };
+  },
+};
 /** The company header of an EDGAR listing. It is a tenth the size of the full submissions file. */
 export function parseSic(body: string): string {
   if (!/<company-info>/.test(body)) throw new ProviderError("malformed", "company header changed");
@@ -595,6 +664,47 @@ const finnhub: Adapter = {
     return { documents: { finnhub: docs }, bytes, records: docs.length, cursor: { at: at + n } };
   },
 };
+const earningsSchema = z.object({ earningsCalendar: z.array(z.object({ symbol: z.string(), date: z.iso.date(), hour: z.string().nullish() })) });
+/** An answer never holds more than this many rows, and nothing says when some were left out. */
+const EARNINGS_MAX = 1500;
+export const parseEarnings = (body: string): EarningsRow[] =>
+  parseJson(body, earningsSchema).earningsCalendar.map((e) => ({
+    symbol: e.symbol,
+    date: e.date,
+    when: e.hour === "bmo" ? "before" : e.hour === "amc" ? "after" : null,
+  }));
+const earnings: Adapter = {
+  id: "finnhub_earnings",
+  label: "Finnhub earnings dates",
+  everyS: 43_200,
+  priority: 2,
+  needs: ["FINNHUB_API_KEY"],
+  coverage: "Expected earnings dates for the next 14 weeks. Some move before the company confirms them",
+  terms: "Personal use only. The free plan lists coming dates and one past month",
+  async run(c) {
+    const rows: EarningsRow[] = [],
+      today = etDate(c.now);
+    let bytes = 0;
+    const read = async (from: string, days: number): Promise<void> => {
+      await finnhubPace.take();
+      const r = await c.fetch(`https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${addDays(from, days - 1)}`, {
+          headers: { "X-Finnhub-Token": c.env.FINNHUB_API_KEY! },
+        }),
+        got = parseEarnings(r.body);
+      bytes += r.bytes;
+      if (got.length < EARNINGS_MAX) return void rows.push(...got);
+      // Part of the list was cut off, so ask for shorter periods.
+      if (days === 1) throw new ProviderError("malformed", "more earnings dates in one day than an answer can hold");
+      const half = Math.ceil(days / 2);
+      await read(from, half);
+      await read(addDays(from, half), days - half);
+    };
+    for (let d = 0; d < 98; d += 14) await read(addDays(today, d), 14);
+    // Fourteen weeks without a single date is a fault, not news. Nothing is withdrawn because of it.
+    if (!rows.length) throw new ProviderError("malformed", "the earnings calendar came back empty");
+    return { earnings: rows, bytes, records: rows.length };
+  },
+};
 const profile2 = z.object({ currency: z.string().nullish(), marketCapitalization: z.number().nullish() });
 /** Reported in millions of the listed currency. Anything but dollars is left unavailable. */
 export function parseMarketCap(body: string): number | null {
@@ -756,4 +866,20 @@ export async function adanos(
     bytes: r.bytes,
   };
 }
-export const KEYED_ADAPTERS = [calendar, quotes, corporate, secMap, secAdapter, secProfiles, universe, daily, inNews, intraday, finnhub, marketCaps, sam];
+export const KEYED_ADAPTERS = [
+  calendar,
+  quotes,
+  corporate,
+  secMap,
+  secAdapter,
+  secProfiles,
+  secLinks,
+  universe,
+  daily,
+  inNews,
+  intraday,
+  finnhub,
+  earnings,
+  marketCaps,
+  sam,
+];

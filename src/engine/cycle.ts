@@ -31,9 +31,11 @@ async function maintainEvents(sql: Db, s: Snapshot) {
       await sql`update desk.events set recheck_at = ${next} where id = ${e.id}`;
     }
   }
-  // One verified hop. The related issuer starts with no claim of its own, so it can only be a lead.
-  await sql`with fresh as (select e.id, e.title, e.first_public_at, r.id rid, r.to_issuer, r.effect, r.mechanism from desk.events e join desk.relationships r on r.from_issuer = e.issuer_id and r.status = 'verified' and r.available_at <= ${s.now} and r.stated_on > ${new Date(+s.now - 730 * 86_400_000)}
-      where e.relation = 'direct' and e.stage = 'confirmed' and e.last_material_at > ${new Date(+s.now - 3 * 86_400_000)} and e.first_detected_at <= ${s.now}),
+  // One verified hop. The related issuer starts with no claim of its own, so it can only be a lead. Routine filings and staff changes say nothing
+  // about a customer or supplier, and one event leads to at most five companies, the ones that can be traded and are traded most.
+  await sql`with fresh as (select * from (select row_number() over (partition by e.id order by g.eligible desc nulls last, g.median_dollar_volume desc nulls last, r.id) rank, e.id, e.title, e.first_public_at, r.id rid, r.to_issuer, r.effect, r.mechanism from desk.events e join desk.relationships r on r.from_issuer = e.issuer_id and r.status = 'verified' and r.kind <> 'competitor' and r.available_at <= ${s.now} and r.stated_on > ${new Date(+s.now - 730 * 86_400_000)}
+        left join lateral (select g.eligible, g.median_dollar_volume from desk.instruments i join desk.eligibility g on g.instrument_id = i.id where i.issuer_id = r.to_issuer and i.valid_to is null order by g.as_of desc, g.median_dollar_volume desc nulls last limit 1) g on true
+      where e.relation = 'direct' and e.stage = 'confirmed' and e.family not in ('insider','management','buyback','other') and e.last_material_at > ${new Date(+s.now - 3 * 86_400_000)} and e.first_detected_at <= ${s.now}) x where rank <= 5),
     made as (insert into desk.events (issuer_id, family, subject_key, title, relation, parent_event_id, relationship_id, stage, direction, first_public_at, first_detected_at, last_material_at)
       select to_issuer, 'related', 'parent:' || id, 'Possible read-through: ' || title, 'second_order', id, rid, 'unverified', case effect when 'same' then 'mixed' else 'unknown' end, first_public_at, ${s.now}, ${s.now} from fresh on conflict do nothing returning id)
     insert into desk.event_transitions (event_id, to_stage, cause, at) select id, 'unverified', 'verified relationship to a confirmed event', ${s.now} from made`;

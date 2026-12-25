@@ -1,3 +1,4 @@
+import type { LinkKind, Mention } from "@/domain/links";
 import type { DocumentInput } from "@/engine/ingest";
 import type { Env } from "@/server/env";
 import type { Fetcher } from "./http";
@@ -90,7 +91,27 @@ export interface CapRow {
   value: number | null;
   asOf: string;
 }
+/** A date the provider expects, not one the company has necessarily confirmed. */
+export interface EarningsRow {
+  symbol: string;
+  date: string;
+  when: "before" | "after" | null;
+}
+/** One listed company naming another in its own annual report. */
+export interface LinkRow {
+  /** The company that filed the report. */
+  cik: string;
+  issuerId: string;
+  kind: LinkKind;
+  name: string;
+  sentence: string;
+  url: string;
+  filed: string;
+}
 export interface Batch {
+  /** The complete list for the coming weeks, so a missing date means it was withdrawn. */
+  earnings?: EarningsRow[];
+  links?: LinkRow[];
   ciks?: CikRow[];
   profiles?: ProfileRow[];
   caps?: CapRow[];
@@ -130,6 +151,8 @@ export interface Context {
   unprofiled?: string[];
   /** True when a headline clearly names a listed company. */
   mentions?: (title: string) => boolean;
+  /** Listed companies a report names as customers, suppliers or competitors. */
+  named?: (report: string) => (Mention & { issuerId: string })[];
   /** Regular trading is open, so background work should stay small. */
   busy?: boolean;
   watches: string[];

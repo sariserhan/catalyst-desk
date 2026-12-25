@@ -39,6 +39,8 @@ export interface Snapshot {
   sectorMove: Map<string, number>;
   items: Map<string, InstrumentMarket>;
   calendarCovered: boolean;
+  /** Companies whose next earnings date is known, so an empty hold period means something. */
+  dated: Set<string>;
   splits: Split[];
 }
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -156,7 +158,7 @@ export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): P
     last = done.at(-1)?.date ?? today,
     filter = only ? sql`and (i.id = any(${only}) or i.is_benchmark)` : sql``;
   const splits = await loadSplits(sql, now);
-  const [ins, bars, quotes, vols, halts, actions, elig, conn] = await Promise.all([
+  const [ins, bars, quotes, vols, halts, actions, elig, conn, dated] = await Promise.all([
     cached<{ id: string; symbol: string; issuer_id: string; sector: string | null; industry: string | null }[]>(
       sql,
       only ? "instruments:some" : "instruments",
@@ -191,7 +193,16 @@ export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): P
       "eligibility",
       () => sql`select instrument_id, eligible, reasons from desk.eligibility where as_of = ${last} order by instrument_id`,
     ),
-    sql<{ id: string; last_success: Date | null }[]>`select id, last_success from desk.connectors where id in ('halts','sim','calendar_events')`,
+    sql<
+      { id: string; last_success: Date | null }[]
+    >`select id, last_success from desk.connectors where id in ('halts','sim','calendar_events','finnhub_earnings')`,
+    cached<{ id: string }[]>(
+      sql,
+      "dated",
+      () => sql`select distinct c.issuer_id id from desk.calendar_events c join desk.instruments i on i.issuer_id = c.issuer_id and i.valid_to is null
+        where c.kind = 'earnings' and c.cancelled_at is null and c.available_at <= ${now} and c.on_date >= ${today}
+          and (exists (select 1 from desk.eligibility g where g.instrument_id = i.id and g.as_of = ${last} and g.eligible) or exists (select 1 from desk.events e where e.issuer_id = c.issuer_id and e.stage <> 'superseded')) order by 1`,
+    ),
   ]);
   const barsBy = bars,
     volBy = Map.groupBy(vols, (v) => v.instrument_id),
@@ -241,8 +252,11 @@ export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): P
     const m = move(etf);
     if (m !== null) sectorMove.set(sector, m);
   }
-  const at = conn.filter((c) => c.id !== "calendar_events" && c.last_success).map((c) => +c.last_success!),
-    cal = conn.find((c) => c.id === "calendar_events")?.last_success;
+  const at = conn.filter((c) => ["halts", "sim"].includes(c.id) && c.last_success).map((c) => +c.last_success!),
+    fresh = (id: string) => {
+      const ok = conn.find((c) => c.id === id)?.last_success;
+      return !!ok && +now - +ok < 36 * 3600_000;
+    };
   return {
     now,
     sessions,
@@ -251,7 +265,8 @@ export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): P
     spyMove: move("SPY"),
     sectorMove,
     items,
-    calendarCovered: !!cal && +now - +cal < 36 * 3600_000,
+    calendarCovered: fresh("calendar_events"),
+    dated: new Set(fresh("finnhub_earnings") ? dated.map((d) => d.id) : []),
     splits,
   };
 }
@@ -287,7 +302,10 @@ export async function binariesInHold(sql: Q, s: Snapshot, issuerIds: string[], p
   const end = nthSession(etDate(s.now), p.holdSessions, s.sessions)?.date ?? addDays(etDate(s.now), 14);
   const rows = await sql<
     { issuer_id: string; title: string; d: string }[]
-  >`select distinct on (issuer_id) issuer_id, title, on_date::text d from desk.calendar_events where issuer_id = any(${issuerIds}) and binary_risk and cancelled_at is null and available_at <= ${s.now} and on_date between ${etDate(s.now)} and ${end} order by issuer_id, on_date`;
+  >`select distinct on (c.issuer_id) c.issuer_id, c.title, c.on_date::text d from desk.calendar_events c where c.issuer_id = any(${issuerIds}) and c.binary_risk and c.cancelled_at is null and c.available_at <= ${s.now} and c.on_date between ${etDate(s.now)} and ${end}
+      -- Results due before the open are behind us once that day's report has actually been confirmed.
+      and not (c.at is not null and c.at <= ${s.now} and exists (select 1 from desk.events e where e.issuer_id = c.issuer_id and e.family in ('earnings','guidance') and e.stage = 'confirmed' and (e.first_public_at at time zone 'America/New_York')::date = c.on_date and e.first_detected_at <= ${s.now}))
+    order by c.issuer_id, c.on_date`;
   return new Map(rows.map((e) => [e.issuer_id, `${e.title} on ${e.d} falls inside the planned hold`]));
 }
 export function view(s: Snapshot, m: InstrumentMarket, o: { baseline: number | null; binary: string | null; manipulation?: boolean }): MarketView {
@@ -314,7 +332,7 @@ export function view(s: Snapshot, m: InstrumentMarket, o: { baseline: number | n
     unresolvedAction: m.unresolvedAction,
     manipulation: o.manipulation ?? false,
     binaryInHold: o.binary,
-    calendarCovered: s.calendarCovered,
+    calendarCovered: s.calendarCovered || s.dated.has(m.instrument.issuerId),
     observationOnly: false,
   };
 }

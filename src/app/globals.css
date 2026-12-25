@@ -123,6 +123,9 @@
     @apply border-b py-1.5 pr-4 align-top;
   }
   /* Chart text is drawn in viewBox units, so it shrinks and grows with the chart. These keep it readable. */
+  .chart {
+    max-width: 56rem;
+  }
   .chart text {
     @apply max-sm:text-[20px] lg:text-[12px];
   }
