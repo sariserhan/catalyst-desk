@@ -115,6 +115,8 @@ export interface Batch {
   ciks?: CikRow[];
   profiles?: ProfileRow[];
   caps?: CapRow[];
+  /** What a second source calls listings the exchange file leaves unexplained. Null when it cannot say either. */
+  types?: { symbol: string; type: string | null }[];
   documents?: Record<string, DocumentInput[]>;
   directory?: DirectoryRow[];
   bars?: BarRow[];
@@ -151,6 +153,8 @@ export interface Context {
   focus?: FocusRow[];
   /** The focus, then everything else that may be large. Only the company values use it. */
   sized?: FocusRow[];
+  /** Listings whose exchange name does not say what kind of share they are. */
+  untyped?: string[];
   /** Every common-stock filer without an industry yet, focus first. */
   unprofiled?: string[];
   /** True when a headline clearly names a listed company. */

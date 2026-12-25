@@ -61,6 +61,30 @@ describe("captured public responses", () => {
       securityType("X Something", false),
     ]).toEqual(["warrant", "adr", "common", "unknown"]);
   });
+  it("takes a share type only from a clear statement", async () => {
+    const row = (symbol: string, type: string) => ({ symbol, type, description: symbol }),
+      body = JSON.stringify([
+        row("V", "Common Stock"),
+        row("WPC", "REIT"),
+        row("TSM", "ADR"),
+        row("ASML", "NY Reg Shrs"),
+        row("HQH", "Closed-End Fund"),
+        row("TVE", "PUBLIC"),
+        row("CCZ", ""),
+        row("NEW", "Something new"),
+      ]);
+    const asked: string[] = [],
+      untyped = ["V", "WPC", "TSM", "ASML", "HQH", "TVE", "CCZ", "NEW", "GONE"],
+      r = await adapter("finnhub_types").run(ctx(async (u) => (asked.push(String(u)), ok(body)), { untyped }));
+    expect(asked).toHaveLength(3);
+    expect(asked.join()).not.toContain("token");
+    expect(Object.fromEntries(r.types!.map((t) => [t.symbol, t.type]))).toEqual({
+      ...{ V: "common", WPC: "common", TSM: "adr", ASML: "adr", HQH: "fund" },
+      ...{ TVE: null, CCZ: null, NEW: null, GONE: null },
+    });
+    await expect(adapter("finnhub_types").run(ctx(async () => ok("[]"), { untyped }))).rejects.toThrow("came back empty");
+    expect((await adapter("finnhub_types").run(ctx(async () => ok(body), { untyped: [] }))).unchanged).toBe(true);
+  });
   it("attention and trials", async () => {
     const a = await adapter("apewisdom").run(ctx(async () => ok(fx("apewisdom.json"))));
     expect(a.attention![0]).toMatchObject({ symbol: "SPY", mentions: 264, priorMentions: 257 });
@@ -459,9 +483,16 @@ describe("market screen", () => {
     expect(asked.every((x) => x.days === 35)).toBe(true);
   });
   it("stops before the deadline and continues from the same place", async () => {
-    const b = await run({ day: "2026-12-24", next: 600, kept: [] }, 1_000);
+    const b = await run({ day: "2026-12-24", next: 600, of: 700, kept: [] }, 1_000);
     expect(b).toMatchObject({ againS: 5, cursor: { next: 600 } });
     expect((await run(b.cursor!)).cursor).toMatchObject({ next: 700, kept: ["S600"] });
+  });
+  it("screens again the same day when many names join at once, but not for a few", async () => {
+    const done = { day: "2026-12-24", next: 690, of: 690, kept: [] };
+    expect((await run(done)).bars).toEqual([]);
+    expect(new Set((await run({ ...done, next: 620, of: 620 })).bars!.map((b) => b.symbol)).size).toBe(7);
+    // A place saved before the size of the list was kept with it.
+    expect(new Set((await run({ day: "2026-12-24", next: 620, kept: [] })).bars!.map((b) => b.symbol)).size).toBe(7);
   });
 });
 it("intraday history is filled in steps, so one failure cannot lose it all", async () => {

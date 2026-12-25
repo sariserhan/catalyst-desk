@@ -510,7 +510,9 @@ const universe: Adapter = {
   terms: quotes.terms,
   async run(c) {
     const session = settledSession(c.now),
-      same = c.cursor.day === session,
+      // Many names joining at once, as when their share type is settled, are screened now instead of after the next session.
+      joined = c.symbols.length - Number(c.cursor.of ?? c.cursor.next ?? 0) > 20,
+      same = c.cursor.day === session && !joined,
       kept = new Set((c.cursor.kept as string[] | undefined) ?? []),
       bars: BarRow[] = [];
     let next = same ? Number(c.cursor.next ?? 0) : 0,
@@ -548,7 +550,7 @@ const universe: Adapter = {
       next += groups.reduce((n, g) => n + g.length, 0);
       records = bars.length;
     }
-    return { bars, bytes, records, cursor: { day: session, next, kept: [...kept] }, ...(next < c.symbols.length ? { againS: 5 } : {}) };
+    return { bars, bytes, records, cursor: { day: session, next, of: c.symbols.length, kept: [...kept] }, ...(next < c.symbols.length ? { againS: 5 } : {}) };
   },
 };
 const calendar: Adapter = {
@@ -738,6 +740,49 @@ const marketCaps: Adapter = {
     return { caps, bytes, records: caps.length, unchanged: !todo.length };
   },
 };
+const listing = z.array(z.object({ symbol: z.string(), type: z.string() }));
+/** Finnhub's words for a listing, in ours. "PUBLIC", an empty answer and anything new say nothing, so they stay unresolved. */
+const STATED: Record<string, string> = {
+  "Common Stock": "common",
+  REIT: "common",
+  ADR: "adr",
+  "NY Reg Shrs": "adr",
+  "Closed-End Fund": "fund",
+  "Open-End Fund": "fund",
+  ETP: "fund",
+  "Royalty Trst": "fund",
+  MLP: "unit",
+  "Ltd Part": "unit",
+  Unit: "unit",
+  "Equity WRT": "warrant",
+  Right: "right",
+};
+export const parseTypes = (body: string): Map<string, string | null> => new Map(parseJson(body, listing).map((x) => [x.symbol, STATED[x.type] ?? null]));
+const shareTypes: Adapter = {
+  id: "finnhub_types",
+  label: "Finnhub share types",
+  everyS: 86_400,
+  priority: 4,
+  needs: ["FINNHUB_API_KEY"],
+  coverage: "Kind of share, only for listings whose exchange name does not say",
+  terms: "Personal use only, free plan",
+  async run(c) {
+    if (!c.untyped?.length) return { bytes: 0, records: 0, unchanged: true };
+    const stated = new Map<string, string | null>();
+    let bytes = 0;
+    for (const mic of ["XNYS", "XNAS", "XASE"]) {
+      await finnhubPace.take();
+      const r = await c.fetch(`https://finnhub.io/api/v1/stock/symbol?exchange=US&mic=${mic}`, { headers: { "X-Finnhub-Token": c.env.FINNHUB_API_KEY! } }),
+        got = parseTypes(r.body);
+      // An empty exchange is a fault. Nothing already settled is undone because of it.
+      if (!got.size) throw new ProviderError("malformed", "the list of listings came back empty");
+      bytes += r.bytes;
+      for (const [symbol, type] of got) stated.set(symbol, type);
+    }
+    const types = c.untyped.map((symbol) => ({ symbol, type: stated.get(symbol) ?? null }));
+    return { types, bytes, records: types.filter((t) => t.type).length };
+  },
+};
 // --- SAM.gov ---
 const samSchema = z.object({
   totalRecords: z.number(),
@@ -881,5 +926,6 @@ export const KEYED_ADAPTERS = [
   finnhub,
   earnings,
   marketCaps,
+  shareTypes,
   sam,
 ];

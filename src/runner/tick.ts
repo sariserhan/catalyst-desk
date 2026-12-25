@@ -527,12 +527,17 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
           left join desk.watchlist w on w.instrument_id = i.id left join desk.eligibility g on g.instrument_id = i.id and g.eligible and g.as_of = (select max(as_of) from desk.eligibility)
           where w.instrument_id is not null or g.instrument_id is not null order by w.instrument_id is null, g.median_dollar_volume desc nulls last, i.symbol`,
         ),
-        // Visa and new listings such as Anthropic are not in the screen, but a map of the largest companies without them would be wrong.
+        // Names not yet in the screen, foreign share certificates and new listings are sized too. A map of the largest companies without them would be wrong.
         others = await cached<FocusRow[]>(
           sql,
           "others",
           () => sql`select i.symbol, s.cik, s.market_cap_as_of::text "capAsOf" from desk.issuers s join desk.instruments i on i.issuer_id = s.id and i.valid_to is null
-          where s.kind <> 'fund' and (i.security_type = 'unknown' or (i.security_type in ('common','unit') and exists (select 1 from desk.daily_bars b where b.instrument_id = i.id))) order by i.symbol`,
+          where s.kind <> 'fund' and (i.security_type = 'unknown' or i.stated_type in ('common','adr','unit') or (i.security_type in ('common','unit') and exists (select 1 from desk.daily_bars b where b.instrument_id = i.id))) order by i.symbol`,
+        ),
+        untyped = await cached<{ symbol: string }[]>(
+          sql,
+          "untyped",
+          () => sql`select symbol from desk.instruments where valid_to is null and (security_type = 'unknown' or stated_type is not null) order by symbol`,
         ),
         bare = await cached<{ cik: string }[]>(
           sql,
@@ -544,6 +549,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
       const base = {
         focus: [...focus],
         sized: [...focus, ...others.filter((x) => !focus.some((f) => f.symbol === x.symbol))],
+        untyped: untyped.map((x) => x.symbol),
         unprofiled: [...new Set([...focus.flatMap((f) => (f.bare && f.cik ? [f.cik] : [])), ...bare.map((b) => b.cik)])],
         mentions: (t: string) => subjectsOf(t, "", aliases, false).some((m) => m.status === "linked"),
         named: (report: string) => businessLinks(reportText(report), (names ??= nameIndex(aliases)), ""),

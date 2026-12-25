@@ -1,7 +1,7 @@
 import { companyKey, norm } from "@/domain/identity";
 import { etDate, etInstant, minutes, sessionsBetween, addDays } from "@/domain/time";
 import type { Batch, BarRow } from "@/providers/types";
-import type { Db } from "@/server/db";
+import type { Db, Tx } from "@/server/db";
 import { ingestDocuments } from "./ingest";
 
 export const SECTOR_ETF: Record<string, string> = {
@@ -78,6 +78,8 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
     });
   for (const p of b.profiles ?? [])
     await sql`update desk.issuers set industry = ${p.sic ? `SIC ${p.sic}` : "Not assigned"}, sector = coalesce(${sectorFromSic(p.sic)}, sector), kind = case when ${p.sic} = '6770' then 'spac' else kind end where cik = ${p.cik}`;
+  if (b.types?.length) await applyTypes(sql, b.types, now);
+  else if (b.profiles?.length) await sql.begin((tx) => settleTypes(tx, now));
   if (b.caps?.length)
     await sql`update desk.issuers s set market_cap = x.value, market_cap_as_of = x."asOf" from jsonb_to_recordset(${sql.json(b.caps as never)}) as x(symbol text, value numeric, "asOf" date), desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
   for (const [key, value] of Object.entries(b.lists ?? {}))
@@ -194,6 +196,46 @@ function around(sentence: string, name: string) {
     to = Math.min(sentence.length, at + name.length + 120);
   return `${from ? "…" : ""}${sentence.slice(from ? sentence.indexOf(" ", from) + 1 : 0, to < sentence.length ? sentence.lastIndexOf(" ", to) : to)}${to < sentence.length ? "…" : ""}`;
 }
+/** Names that never said "common stock" end in all sorts of words about the shares. None of them belong in a company's name. */
+export const plainName = (n: string) =>
+  n
+    .replace(/^D\/B\/A\s+/, "")
+    .replace(/[\s,]+(Class [A-C] )?((Common\s+St|Common$|Common New|Common \(|Cmn )|(Limited |Subordinate )?Voting Shares|Shares\b|Representing ).*$/i, "")
+    .replace(/\s+(\(?REIT\)?|New|\(DE\))$/, "")
+    .trim() || n;
+/** An empty shell calls its shares common stock too. Its name gives it away even before the SEC's industry code does. */
+const SHELL = "\\m(acquisitions?|spac|blank check)\\M";
+/**
+ * Gives listings the exchange file leaves unexplained the type a second source states. The owner's own review always wins.
+ * Common stock also needs an operating company behind it: no shell, and an industry on file with the SEC, which investment companies lack.
+ */
+async function settleTypes(tx: Tx, now: Date) {
+  await tx`update desk.instruments i set security_type = t.type from (
+      select j.id, case when j.stated_type = 'common' and (s.kind <> 'operating' or s.name ~* ${SHELL} or coalesce(s.industry, '') not like 'SIC %') then 'unknown' else j.stated_type end type
+      from desk.instruments j join desk.issuers s on s.id = j.issuer_id
+      where j.valid_to is null and j.stated_type is not null and not exists (select 1 from desk.type_exceptions e where e.instrument_id = j.id)) t
+    where i.id = t.id and i.security_type <> t.type`;
+  // News is matched by name, and only common stock has one on file.
+  const nameless = await tx<
+    { issuer: string; name: string }[]
+  >`select distinct s.id issuer, s.name from desk.instruments i join desk.issuers s on s.id = i.issuer_id
+    where i.valid_to is null and i.stated_type = 'common' and i.security_type = 'common' and not exists (select 1 from desk.aliases a where a.issuer_id = s.id and a.kind = 'name' and a.valid_to is null)`;
+  for (const n of nameless) {
+    const name = plainName(n.name),
+      key = companyKey(name);
+    if (key.length >= 3)
+      await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) values (${n.issuer}, 'name', ${name}, ${key}, 'directory', ${now}) on conflict do nothing`;
+  }
+}
+async function applyTypes(sql: Db, types: NonNullable<Batch["types"]>, now: Date) {
+  await sql.begin(async (tx) => {
+    // Whatever is no longer stated is unresolved again.
+    await tx`update desk.instruments i set stated_type = x.type, security_type = case when x.type is null and not exists (select 1 from desk.type_exceptions e where e.instrument_id = i.id) then 'unknown' else i.security_type end
+      from jsonb_to_recordset(${tx.json(types as never)}) as x(symbol text, type text)
+      where i.symbol = x.symbol and i.valid_to is null and (i.security_type = 'unknown' or i.stated_type is not null) and i.stated_type is distinct from x.type`;
+    await settleTypes(tx, now);
+  });
+}
 async function applyDirectory(sql: Db, rows: NonNullable<Batch["directory"]>, now: Date) {
   const day = etDate(now).replaceAll("-", ""),
     clean = (n: string) =>
@@ -217,11 +259,12 @@ async function applyDirectory(sql: Db, rows: NonNullable<Batch["directory"]>, no
         where not exists (select 1 from desk.instruments i where i.symbol = x.symbol and i.valid_to is null) on conflict do nothing`;
       await tx`insert into desk.instruments (id, issuer_id, symbol, exchange, security_type, tradable, is_benchmark, benchmark_sector, valid_from) select x.id, x.issuer, x.symbol, x.exchange, x."securityType", true, x.symbol = 'SPY' or x."sectorOf" is not null, x."sectorOf", ${now} from ${j}
         where not exists (select 1 from desk.instruments i where i.symbol = x.symbol and i.valid_to is null) on conflict do nothing`;
-      await tx`update desk.instruments i set security_type = coalesce((select e.security_type from desk.type_exceptions e where e.instrument_id = i.id), x."securityType"), exchange = x.exchange from ${j} where i.symbol = x.symbol and i.valid_to is null`;
+      await tx`update desk.instruments i set security_type = coalesce((select e.security_type from desk.type_exceptions e where e.instrument_id = i.id), x."securityType"), stated_type = case when x."securityType" = 'unknown' then i.stated_type end, exchange = x.exchange from ${j} where i.symbol = x.symbol and i.valid_to is null`;
       await tx`update desk.issuers s set status = case when x.bankrupt then 'bankrupt' else 'active' end from ${j}, desk.instruments i where i.symbol = x.symbol and i.valid_to is null and s.id = i.issuer_id`;
       await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select i.issuer_id, 'symbol', x.symbol, x."symKey", 'directory', ${now} from ${j}, desk.instruments i where i.symbol = x.symbol and i.valid_to is null on conflict do nothing`;
       await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select i.issuer_id, 'name', x."issuerName", x.key, 'directory', ${now} from ${j}, desk.instruments i where i.symbol = x.symbol and i.valid_to is null and x."securityType" = 'common' and length(x.key) >= 3 on conflict do nothing`;
     }
+    await settleTypes(tx, now);
     // Only a full directory may retire symbols. Retired ones stay for past experiments.
     if (rows.length > 3000) {
       await tx`update desk.instruments set active = false, valid_to = ${now} where valid_to is null and not (symbol = any(${rows.map((r) => r.symbol)}))`;
