@@ -187,7 +187,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
       </Section>
       <Section
         title="Watchlist"
-        about="Stocks the app follows more closely. Pin one to keep it here, or ask for an alert when it moves by a percentage you choose. 5 is a sensible start."
+        about="Stocks the app follows more closely. Pin one to keep it here, or ask for an alert when it moves by a percentage you choose. 5 is a sensible start. Both also give it live prices, for up to 20 stocks at a time."
         aside={`${list.length} names, ${list.filter((w) => w.live_slot).length} with live prices`}
       >
         {list.length ? (
@@ -208,7 +208,7 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
                       <strong className="font-medium">{w.symbol}</strong> {w.name}
                       <span className="block text-soft">
                         {w.sector ?? "Sector unknown"}
-                        {w.live_slot ? ", live prices" : ""}
+                        {w.live_slot ? ", live prices" : w.alert_move ? ", no live prices yet, so the alert cannot go off" : ""}
                       </span>
                     </td>
                     <td className="min-w-48">{w.reason}</td>

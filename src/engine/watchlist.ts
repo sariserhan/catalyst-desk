@@ -14,7 +14,7 @@ const TARGETS: [string, number][] = [
 const LIVE = 25,
   BENCH = 5,
   DWELL_MS = 15 * 60_000;
-/** Up to 150 names. Held and pinned names are never dropped; empty bucket space goes to the next candidates. */
+/** Up to 150 names. Names you hold, pin or set a price alert on are never dropped; empty bucket space goes to the next candidates. */
 export async function refreshWatchlist(sql: Db, s: Snapshot) {
   const now = s.now,
     rows = await sql<{ id: string; bucket: string; reason: string; priority: number }[]>`
@@ -56,7 +56,7 @@ export async function refreshWatchlist(sql: Db, s: Snapshot) {
   for (const r of spare) if (chosen.size < 150 && !chosen.has(r.id)) chosen.set(r.id, r);
   const keep = await sql<
     { id: string; held: boolean; live_slot: boolean; slot_since: Date | null; pinned: boolean }[]
-  >`select coalesce(w.instrument_id, p.instrument_id) id, p.id is not null held, coalesce(w.live_slot, false) live_slot, w.slot_since, coalesce(w.pinned, false) pinned from desk.watchlist w full join (select id, instrument_id from desk.positions where account_id = 'owner' and status in ('pending','open','exit_pending')) p on p.instrument_id = w.instrument_id`;
+  >`select coalesce(w.instrument_id, p.instrument_id) id, p.id is not null held, coalesce(w.live_slot, false) live_slot, w.slot_since, coalesce(w.pinned or w.alert_move is not null, false) pinned from desk.watchlist w full join (select id, instrument_id from desk.positions where account_id = 'owner' and status in ('pending','open','exit_pending')) p on p.instrument_id = w.instrument_id`;
   for (const k of keep)
     if (k.held) chosen.set(k.id, { bucket: "held", reason: "Open position" });
     else if (k.pinned && !chosen.has(k.id)) chosen.set(k.id, { bucket: "pinned", reason: "Pinned by you" });
@@ -66,14 +66,14 @@ export async function refreshWatchlist(sql: Db, s: Snapshot) {
     const k = prior.get(id);
     return k?.live_slot && k.slot_since && +now - +k.slot_since < DWELL_MS ? 0 : 1;
   };
+  // A price alert can only go off for a stock with live prices, so what the owner asked to watch comes right after what they hold.
+  const turn = (o: { id: string; bucket: string }) => (o.bucket === "held" ? 0 : prior.get(o.id)?.pinned ? 1 : 2);
   const order = [...chosen]
     .map(([id, c], i) => ({ id, ...c, i }))
-    .sort(
-      (a, b) => Number(a.bucket !== "held") - Number(b.bucket !== "held") || dwell(a.id) - dwell(b.id) || weight[a.bucket]! - weight[b.bucket]! || a.i - b.i,
-    );
+    .sort((a, b) => turn(a) - turn(b) || dwell(a.id) - dwell(b.id) || weight[a.bucket]! - weight[b.bucket]! || a.i - b.i);
   const live = new Set(order.slice(0, LIVE - BENCH).map((o) => o.id));
   await sql.begin(async (tx) => {
-    await tx`delete from desk.watchlist where not pinned and not (instrument_id = any(${[...chosen.keys()]}))`;
+    await tx`delete from desk.watchlist where not pinned and alert_move is null and not (instrument_id = any(${[...chosen.keys()]}))`;
     if (order.length)
       await tx`insert into desk.watchlist ${tx(order.map((o, i) => ({ instrument_id: o.id, bucket: o.bucket, reason: o.reason, priority: order.length - i, live_slot: live.has(o.id), slot_since: live.has(o.id) ? now : null, added_at: now })))}
       on conflict (instrument_id) do update set bucket = excluded.bucket, reason = excluded.reason, priority = excluded.priority, live_slot = excluded.live_slot, slot_since = case when desk.watchlist.live_slot and excluded.live_slot then desk.watchlist.slot_since else excluded.slot_since end`;
