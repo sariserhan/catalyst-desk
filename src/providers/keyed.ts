@@ -388,6 +388,17 @@ const daily: Adapter = {
   terms: quotes.terms,
   run: (c) => history(c, "day", 150),
 };
+/** Smaller companies are not in the liquid screen, but a story about one still needs a chart. Never makes a stock eligible by itself. */
+const inNews: Adapter = {
+  id: "alpaca_news",
+  label: "Alpaca history for stocks in the news",
+  everyS: 900,
+  priority: 3,
+  needs: alpacaKeys,
+  coverage: "Daily bars for companies with a story in the last 10 days",
+  terms: quotes.terms,
+  run: async (c) => (c.symbols.length ? history(c, "day", 150) : { bytes: 0, records: 0, unchanged: true }),
+};
 const intraday: Adapter = {
   id: "alpaca_intraday",
   label: "Alpaca 15-minute history",
@@ -745,4 +756,4 @@ export async function adanos(
     bytes: r.bytes,
   };
 }
-export const KEYED_ADAPTERS = [calendar, quotes, corporate, secMap, secAdapter, secProfiles, universe, daily, intraday, finnhub, marketCaps, sam];
+export const KEYED_ADAPTERS = [calendar, quotes, corporate, secMap, secAdapter, secProfiles, universe, daily, inNews, intraday, finnhub, marketCaps, sam];

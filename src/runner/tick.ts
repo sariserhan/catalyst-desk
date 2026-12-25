@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { subjectsOf } from "@/domain/identity";
-import { etDate, marketState, sessionFor } from "@/domain/time";
+import { etDate, marketState, sessionFor, settledSession } from "@/domain/time";
 import { applyBatch, ensureSessions } from "@/engine/apply";
 import { dueShadow, runCycle } from "@/engine/cycle";
 import { currentConfig } from "@/engine/evaluate";
@@ -298,6 +298,15 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
             )
           : [],
       );
+      const inNews = due.some((a) => a.id === "alpaca_news")
+        ? (
+            await sql<
+              { symbol: string }[]
+            >`select distinct i.symbol from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null and i.security_type in ('common','adr','unit')
+              where e.stage <> 'superseded' and e.last_material_at > ${new Date(+o.now - 10 * 86_400_000)}
+                and not exists (select 1 from desk.daily_bars b where b.instrument_id = i.id and b.session_date >= ${settledSession(o.now)} and not b.imported) order by 1 limit 100`
+          ).map((x) => x.symbol)
+        : [];
       // Risk inputs first, then the rest four at a time. A failure stays inside its own connector.
       for (const group of [
         due.filter((a) => a.priority <= 1),
@@ -307,7 +316,14 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
         await Promise.all(
           group.map(async (a) => {
             ran[a.id] = await guarded(sql, a.id, a.everyS, o, async () => {
-              const names = a.id === "alpaca_quotes" ? live : a.id === "alpaca_universe" ? common.map((c) => c.symbol) : listed.map((l) => l.symbol),
+              const names =
+                  a.id === "alpaca_quotes"
+                    ? live
+                    : a.id === "alpaca_universe"
+                      ? common.map((c) => c.symbol)
+                      : a.id === "alpaca_news"
+                        ? inNews
+                        : listed.map((l) => l.symbol),
                 ciks = [...new Set(common.flatMap((c) => c.cik ?? []))],
                 b = await a.run({ ...base, cursor: cursors.get(a.id) ?? {}, symbols: names, ciks });
               // The newest quote is younger than the pass that asked for it, so it is judged by when it arrived.
@@ -316,7 +332,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
               // The SEC list only labels companies the directory has already supplied. On a first start both arrive together.
               if (a.id === "sec_map" && !(await sql`select 1 from desk.issuers where cik is not null limit 1`).length) return { ...b, againS: 60 };
               // Before the symbol directory arrives there is nothing to ask for, so look again shortly.
-              return names.length || a.id === "alpaca_calendar" || !a.id.startsWith("alpaca_") ? b : { ...b, againS: 60 };
+              return names.length || a.id === "alpaca_calendar" || a.id === "alpaca_news" || !a.id.startsWith("alpaca_") ? b : { ...b, againS: 60 };
             });
           }),
         );
