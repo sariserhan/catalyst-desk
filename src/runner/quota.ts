@@ -1,3 +1,4 @@
+import { etDate, etInstant, sessionsBetween } from "@/domain/time";
 import type { Db } from "@/server/db";
 const DAY = 86_400_000;
 export interface Reservation {
@@ -5,7 +6,7 @@ export interface Reservation {
   provider: string;
 }
 /**
- * Adanos allowance. Counts reserved and spent calls together inside a row lock, so concurrent callers cannot overshoot.
+ * A provider's monthly allowance. Counts reserved and spent calls together inside a row lock, so concurrent callers cannot overshoot.
  * Without a trustworthy provider reset the window is a rolling 31 days.
  */
 export async function reserve(
@@ -43,8 +44,25 @@ export async function settle(sql: Db, r: Reservation, headers?: Record<string, s
     await sql`update desk.quota_buckets set provider_limit = coalesce(${n("x-ratelimit-limit-monthly")}, provider_limit), provider_remaining = coalesce(${n("x-ratelimit-remaining-monthly")}, provider_remaining),
     provider_reset = coalesce(${Number.isNaN(reset) ? null : new Date(reset)}, provider_reset) where provider = ${r.provider}`;
 }
-/** Two networks, two scans a day, for the rest of the window. */
-export const scansRemaining = (now: Date, windowEnd: Date) => Math.max(0, Math.ceil((windowEnd.getTime() - now.getTime()) / DAY)) * 4;
+/** Two networks, two scans per trading day, for the rest of the window. */
+export const scansRemaining = (now: Date, windowEnd: Date) => sessionsBetween(etDate(now), etDate(windowEnd)).length * 4;
+/** Paired X and Reddit lookups still allowed today. What the scans do not need is spread evenly, so one busy day cannot use up the month. */
+export async function lookupsLeft(sql: Db, o: { provider: string; cap: number; now: Date; windowEnd: Date }): Promise<number> {
+  const [b] = await sql<
+      { provider_limit: number | null; provider_remaining: number | null; provider_reset: Date | null }[]
+    >`select provider_limit, provider_remaining, provider_reset from desk.quota_buckets where provider = ${o.provider}`,
+    trusted = !!b?.provider_reset && b.provider_reset > o.now,
+    since = new Date(trusted ? +b!.provider_reset! - 31 * DAY : +o.now - 31 * DAY),
+    [u] = await sql<{ used: number; today: number }[]>`select coalesce(sum(cost), 0)::int used,
+      coalesce(sum(cost) filter (where purpose = 'investigation' and at >= ${etInstant(etDate(o.now), 0)}), 0)::int today
+      from desk.quota_ledger where provider = ${o.provider} and status <> 'refunded' and at > ${since}`,
+    { used, today } = u!,
+    left = Math.min(Math.min(o.cap, b?.provider_limit ?? o.cap) - used, trusted ? (b!.provider_remaining ?? Infinity) : Infinity),
+    spare = left - scansRemaining(o.now, o.windowEnd);
+  if (spare < 2) return 0;
+  const days = Math.max(1, Math.ceil((+o.windowEnd - +o.now) / DAY));
+  return Math.max(0, Math.max(1, Math.floor((spare + today) / 2 / days)) - Math.ceil(today / 2));
+}
 
 /** Short sliding window for per-second and per-minute limits inside one process. */
 export class Throttle {

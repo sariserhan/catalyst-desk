@@ -11,7 +11,7 @@ export interface Mention {
 const CUES: [LinkKind, RegExp][] = [
   [
     "customer",
-    /\b(?:sales to|revenues? from|(?:largest|major|significant|principal|key|primary) customers?|customers? (?:include[sd]?|including|such as|are|were|was)|customers?,? (?:[\w.&,'’ -]{0,80})?(?:accounted for|represented|comprised))\b/i,
+    /\b(?:(?:largest|major|significant|principal|key|primary) customers?|customers? (?:include[sd]?|including|such as|are|were|was)|customers?,? (?:[\w.&,'’ -]{0,80})?(?:accounted for|represented|comprised))\b/i,
   ],
   [
     "supplier",
@@ -22,9 +22,22 @@ const CUES: [LinkKind, RegExp][] = [
     /\b(?:competitors? (?:include[sd]?|including|such as|are)|(?:principal|primary|main|major|significant|direct|key|largest) competitors?|competes? (?:[\w-]+ ){0,4}(?:with|against)|competition from)\b/i,
   ],
 ];
+/** Money coming in makes a customer only of the company right after these words, not of any company in the sentence. */
+const PAID_BY = /\b(?:sales to|revenues? from)\b/i,
+  NOT_PAID = /\b(?:excluding|excludes?|interchange)\b[^,;]{0,25}$/i,
+  LEADS_TO =
+    /^(?:and|or|of|the|our|its|their|to|by|both|each|one|two|three|four|five|large|larger|largest|top|major|significant|principal|key|primary|single|customers?|wholesalers?|distributors?|retailers?|resellers?|tenants?|affiliates|subsidiaries|including|include|included|such|as|namely|were|was|are)$/;
+function paidBy(sentence: string, cue: number, name: string): boolean {
+  const from = cue + PAID_BY.exec(sentence.slice(cue))![0].length,
+    at = sentence.indexOf(name, from);
+  if (at < 0 || NOT_PAID.test(sentence.slice(0, cue))) return false;
+  // "Sales of magnets to General Motors": what was sold may stand in between, the buyer still follows "to".
+  const between = sentence.slice(from, at).replace(/^ (?:the )?sales? of [^,;.]{1,80} to(?= )/, "");
+  return between.split(/[^\w&'’-]+/).every((w) => !/^[a-z]/.test(w) || LEADS_TO.test(w));
+}
 /** Court cases, past jobs, lenders and share listings name companies without describing business between them. */
 const OTHER =
-  /\bvs?\. (?=[A-Z])|\b(?:plaintiffs?|defendants?|lawsuit|litigation|court|prior to joining|previously served|served as|board of directors|director of|underwriters?|credit agreement|lenders?|trustee|transfer agent|auditors?|registered public accounting|benchmark index|peer group|total (?:shareholder|stockholder) return|formerly|no longer|former (?:customer|supplier))\b/i;
+  /\bvs?\. (?=[A-Z])|\b(?:plaintiffs?|defendants?|lawsuit|litigation|court|prior to joining|previously served|served as|board of directors|director of|underwriters?|credit agreement|lenders?|trustee|transfer agent|auditors?|registered public accounting|benchmark index|peer group|total (?:shareholder|stockholder) return|formerly|no longer|former (?:customer|supplier)|majority-owned|wholly[- ]owned|(?:separation|spin-?off) from|franchise agreements?)\b/i;
 const FORM = "(?:Incorporated|Inc|Corporation|Corp|Company|Co|Limited|Ltd|plc|PLC|LLC|L\\.P|N\\.V|S\\.A|AG|SE)";
 
 /** Exchanges and regulators appear in every report. */
@@ -69,6 +82,8 @@ export function businessLinks(text: string, names: Names, self: string): (Mentio
         const m = re.exec(sentence);
         return m ? [{ kind, at: m.index }] : [];
       });
+      const paid = cues.some((c) => c.kind === "customer") ? null : PAID_BY.exec(sentence);
+      if (paid) cues.push({ kind: "customer", at: paid.index });
       if (cues.length !== 1) continue;
       const { kind } = cues[0]!;
       for (const m of sentence.matchAll(/\b[A-Z][\w&'’-]*(?:\.com)?(?:(?: (?:of|and|&|the))? [A-Z][\w&'’-]*){0,5}/g)) {
@@ -83,8 +98,11 @@ export function businessLinks(text: string, names: Names, self: string): (Mentio
             step = n;
             // An everyday word, or a few capitals that may stand for anything, needs its legal form beside it.
             const unsure = everyday(key) || /^[A-Z&]{2,4}$/.test(name),
-              formal = new RegExp(`^,? ${FORM}\\b`).test(sentence.slice(sentence.indexOf(name) + name.length));
-            if (id !== self && !EVERYWHERE.has(key) && (!unsure || formal) && !found.has(`${id}:${kind}`))
+              after = sentence.slice(sentence.indexOf(name) + name.length),
+              formal = new RegExp(`^,? ${FORM}\\b`).test(after),
+              // "NVIDIA relies on suppliers such as" is about NVIDIA's business, not the filer's.
+              about = /^(?:,? (?:Inc|Corp)\.?)? (?:relies|depends|purchases|sources) /.test(after) || (!!paid && !paidBy(sentence, paid.index, name));
+            if (!about && id !== self && !EVERYWHERE.has(key) && (!unsure || formal) && !found.has(`${id}:${kind}`))
               found.set(`${id}:${kind}`, { issuerId: id, kind, name, sentence });
             break;
           }

@@ -866,6 +866,51 @@ export async function adanos(
     bytes: r.bytes,
   };
 }
+// --- SentiSense: one request per stock. The caller must hold a quota reservation. ---
+const talk = z.object({
+  data: z.object({
+    asOf: z.string().nullish(),
+    direction: z.string().nullish(),
+    mentions: z.number().nullish(),
+    mentionsAvg30d: z.number().nullish(),
+    bySource: z.array(z.object({ source: z.string(), direction: z.string().nullish(), mentionShare: z.number().nullish() })).nullish(),
+  }),
+});
+/** Null when the service has nothing for this stock, or no reading for today yet. An absent count is never taken as zero. */
+export async function sentisense(
+  c: Pick<Context, "fetch" | "env">,
+  symbol: string,
+): Promise<{ row: NonNullable<Batch["attention"]>[number] | null; bytes: number }> {
+  let r: Fetched;
+  try {
+    r = await c.fetch(`https://app.sentisense.ai/api/v1/stocks/${encodeURIComponent(symbol)}/sentiment`, {
+      headers: { "X-SentiSense-API-Key": c.env.SENTISENSE_API_KEY! },
+    });
+  } catch (e) {
+    if (e instanceof ProviderError && e.status === 404) return { row: null, bytes: 0 };
+    throw e;
+  }
+  const d = parseJson(r.body, talk).data;
+  if (d.mentions == null) return { row: null, bytes: r.bytes };
+  return {
+    bytes: r.bytes,
+    row: {
+      source: "sentisense",
+      symbol,
+      mentions: Math.round(d.mentions),
+      rank: null,
+      upvotes: null,
+      priorMentions: null,
+      priorRank: null,
+      detail: {
+        asOf: d.asOf ?? null,
+        usual: d.mentionsAvg30d == null ? null : Math.round(d.mentionsAvg30d),
+        tone: d.direction ?? null,
+        shares: (d.bySource ?? []).flatMap((s) => (s.mentionShare == null ? [] : [{ where: s.source, share: s.mentionShare, tone: s.direction ?? null }])),
+      },
+    },
+  };
+}
 export const KEYED_ADAPTERS = [
   calendar,
   quotes,

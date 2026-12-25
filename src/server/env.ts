@@ -74,6 +74,7 @@ export const envSchema = z.object({
   ALPACA_API_SECRET_KEY: optional,
   FINNHUB_API_KEY: optional,
   ADANOS_API_KEY: optional,
+  SENTISENSE_API_KEY: optional,
   SAM_GOV_API_KEY: optional,
   ENABLE_JETSTREAM: flag,
   OLLAMA_BASE_URL: z.preprocess(

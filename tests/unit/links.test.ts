@@ -3,7 +3,26 @@ import { roleOf } from "@/components/format";
 import { businessLinks, nameIndex, reportText } from "@/domain/links";
 import { latestAnnual, parseEarnings } from "@/providers/keyed";
 const names = nameIndex(
-  ["nvidia", "walmart", "micron technology", "apple", "wayfair", "apa", "nasdaq", "aptiv", "norfolk southern", "self made"].map((norm) => ({
+  [
+    "nvidia",
+    "walmart",
+    "micron technology",
+    "apple",
+    "wayfair",
+    "apa",
+    "nasdaq",
+    "aptiv",
+    "norfolk southern",
+    "self made",
+    "starbucks",
+    "microsoft",
+    "evernorth health services",
+    "quantinuum",
+    "general motors",
+    "western digital",
+    "cencora",
+    "mckesson",
+  ].map((norm) => ({
     issuerId: norm,
     kind: "name",
     norm,
@@ -34,6 +53,27 @@ describe("companies named in an annual report", () => {
       "Our principal competitors include Self Made and a number of private companies in several other countries.",
     ])
       expect([s, read(`<p>${s}</p>`)]).toEqual([s, []]);
+  });
+  it("counts money coming in only from the company named right after it", () => {
+    for (const s of [
+      "We also sell with partners such as Apple, Inc. and generate revenue from in-store amenities such as Starbucks and our own cafes.",
+      "The agreements require us to make royalty payments to Microsoft based on the number of units or revenue from downloaded content.",
+      "We increased fee revenue from the expansion of services to existing clients and customers, including solutions provided by Evernorth Health Services.",
+      "Corporate and All Other includes revenue from the majority-owned investment in Quantinuum and several smaller activities.",
+      "BHA maintains franchise agreements with 26 makers and derives much of its revenue from the Toyota/Lexus, General Motors and Honda brands.",
+      "Adjusted revenue is total revenue excluding total revenue from Quantinuum, which was combined with ours last year.",
+      "Following our separation from Western Digital, the Company has maintained relationships with other key suppliers of its own.",
+      "For example, NVIDIA relies on suppliers such as Taiwan Semiconductor Manufacturing Company for the making of its chips.",
+      "Starbucks reported higher revenue from customers in the region, which had no effect on our own results this year.",
+    ])
+      expect([s, read(`<p>${s}</p>`)]).toEqual([s, []]);
+    for (const [s, who] of [
+      ["Sales to Walmart Inc. and its affiliates represent approximately 16% of our total sales in 2026, 2025 and 2024.", ["walmart"]],
+      ["We recognized approximately 67% of our revenue from our top customer, Microsoft, for the year ended December 31, 2025.", ["microsoft"]],
+      ["The segment began generating revenue from sales of magnetic products to General Motors Company in the first quarter of 2025.", ["general motors"]],
+      ["Our product sales to three large wholesalers, McKesson Corporation and Cencora, Inc., each accounted for more than 10%.", ["mckesson", "cencora"]],
+    ] as const)
+      expect(read(`<p>${s}</p>`)).toEqual(who.map((w) => ["customer", w]));
   });
   it("leaves out a name that two companies share", () => {
     const two = nameIndex([

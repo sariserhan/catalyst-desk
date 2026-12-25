@@ -45,6 +45,11 @@ const results = await Promise.all(
 if (!only.length)
   results.push(
     ["adanos", e.ADANOS_API_KEY ? "not checked" : "not connected", e.ADANOS_API_KEY ? "each call uses the monthly allowance" : "set ADANOS_API_KEY"],
+    [
+      "sentisense",
+      e.SENTISENSE_API_KEY ? "not checked" : "not connected",
+      e.SENTISENSE_API_KEY ? "each call uses the monthly allowance" : "set SENTISENSE_API_KEY",
+    ],
     ["local model", await modelStatus(e), "optional"],
   );
 for (const [id, status, detail] of results) console.log(`${id!.padEnd(18)} ${status!.padEnd(15)} ${detail}`);

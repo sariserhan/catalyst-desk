@@ -5,7 +5,7 @@ import { LocalAnalysis } from "@/components/analysis";
 import { Lines } from "@/components/charts";
 import { Closeup } from "@/components/closeup";
 import { Forecast, reactionDay } from "@/components/forecast";
-import { big, dateTime, pct, plainDay, TIER, time, usd, words } from "@/components/format";
+import { big, dateTime, pct, plainDay, talkOf, TIER, time, usd, words } from "@/components/format";
 import { Related } from "@/components/related";
 import { Facts, Guide, Out, Section, StageTag, StateTag, Tag } from "@/components/ui";
 import { annotate, correctCompany, refreshEvent } from "@/server/actions";
@@ -300,8 +300,7 @@ export default async function Event({ params }: { params: Promise<{ id: string }
           <p className="mt-3 text-sm text-soft">
             Attention:{" "}
             {d.attention
-              .map((a) => `${a.source} ${a.mentions ?? "?"} mentions${a.prior_mentions !== null ? ` (${a.prior_mentions} a day earlier)` : ""}`)
-              .slice(0, 2)
+              .map((a) => `${a.source} ${a.mentions ?? "?"} mentions${a.prior_mentions !== null ? ` (${a.prior_mentions} a day earlier)` : ""}${talkOf(a)}`)
               .join("; ")}
             . {quotes.length ? "Counts do not affect the scores." : "Counts only; no posts were read."}
           </p>

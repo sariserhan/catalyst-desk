@@ -63,8 +63,8 @@ export default async function Settings() {
       sql`select * from desk.connectors order by id`,
       databaseMb(sql),
       sql`select stream, from_at, to_at, reason from desk.coverage_gaps order by id desc limit 8`,
-      sql`select * from desk.quota_buckets`,
-      sql`select coalesce(sum(cost),0)::int n from desk.quota_ledger where status <> 'refunded' and at > ${new Date(+now - 31 * 864e5)}`,
+      sql`select * from desk.quota_buckets where provider = 'adanos'`,
+      sql`select coalesce(sum(cost) filter (where provider = 'adanos'),0)::int n, coalesce(sum(cost) filter (where provider = 'sentisense'),0)::int talk from desk.quota_ledger where status <> 'refunded' and at > ${new Date(+now - 31 * 864e5)}`,
       sql`select value from desk.settings where key = 'notifications'`,
       sql`select at, action from desk.audit_log order by id desc limit 8`,
     ]);
@@ -106,8 +106,15 @@ export default async function Settings() {
         id: "adanos",
         label: "Adanos X and Reddit",
         needs: ["ADANOS_API_KEY"] as (keyof Env)[],
-        coverage: "Two scans a day of X and Reddit, plus budgeted lookups",
+        coverage: "Two scans a day of X and Reddit, plus a few lookups a day. Unproven stories go first",
         terms: "Free plan, personal use",
+      },
+      {
+        id: "sentisense",
+        label: "SentiSense",
+        needs: ["SENTISENSE_API_KEY"] as (keyof Env)[],
+        coverage: "How much 40 stocks a day are talked about on X, Reddit and in the news, and in what tone",
+        terms: "Free plan, personal research",
       },
       {
         id: "jetstream",
@@ -200,6 +207,7 @@ export default async function Settings() {
                 "Adanos calls",
                 `${used[0]!.n} of ${quota[0]?.cap ?? e.ADANOS_WINDOW_CAP} in 31 days${quota[0]?.provider_remaining != null ? `. Provider says ${quota[0].provider_remaining} left` : ""}`,
               ],
+              ...(e.SENTISENSE_API_KEY ? [["SentiSense calls", `${used[0]!.talk} of 950 in 31 days`] as [string, string]] : []),
               [
                 "Runner",
                 `${e.RUNNER_MODE === "worker" ? "Local worker" : "Hosted schedule"}. ${demo ? "Moves the demo clock while it plays" : beat[0] ? `Last seen ${ago(beat[0].value.at, now)}` : "Never seen"}`,

@@ -14,7 +14,9 @@ import {
   parseOwnership,
   parseQuotes,
   parseSam,
+  sentisense,
 } from "@/providers/keyed";
+import { talkOf } from "@/components/format";
 import { FEEDS, parseDirectory, parseHalts, PUBLIC_ADAPTERS, securityType } from "@/providers/public";
 import type { Context } from "@/providers/types";
 import { Throttle } from "@/runner/quota";
@@ -27,6 +29,7 @@ const ctx = (fetch: Fetcher, o: Partial<Context> = {}): Context => ({
     ALPACA_API_KEY_ID: "k",
     ALPACA_API_SECRET_KEY: "s",
     ADANOS_API_KEY: "k",
+    SENTISENSE_API_KEY: "k",
     FINNHUB_API_KEY: "k",
     SAM_GOV_API_KEY: "k",
   }),
@@ -123,6 +126,44 @@ describe("documented shapes", () => {
     expect(parseMarketCap('{"currency":"USD","marketCapitalization":12.5}')).toBe(12_500_000);
     expect(parseMarketCap('{"currency":"TWD","marketCapitalization":55624919}')).toBeNull();
     expect(parseMarketCap("{}")).toBeNull();
+  });
+  it("SentiSense keeps an unknown count unknown, and a stock it does not cover is not a failure", async () => {
+    const seen: Record<string, string>[] = [],
+      ask = (body: object) =>
+        sentisense(
+          ctx(async (_u, o) => {
+            seen.push(o!.headers!);
+            return ok(JSON.stringify(body));
+          }),
+          "AAPL",
+        ),
+      data = {
+        asOf: "2026-08-02",
+        direction: "Bullish",
+        mentions: 1840,
+        mentionsAvg30d: 1201.4,
+        bySource: [{ source: "News", direction: "Bullish", mentionShare: 58, value: 0.18 }],
+      };
+    const r = await ask({ isPreview: false, data });
+    expect(r.row).toMatchObject({
+      source: "sentisense",
+      mentions: 1840,
+      detail: { usual: 1201, tone: "Bullish", shares: [{ where: "News", share: 58, tone: "Bullish" }] },
+    });
+    expect(talkOf(r.row!.detail)).toBe(" (usually about 1201 a day; News 58%; tone mostly hopeful)");
+    expect(talkOf({})).toBe("");
+    expect((await ask({ data: { ...data, mentions: null } })).row).toBeNull();
+    await expect(ask({ error: "changed" })).rejects.toBeInstanceOf(ProviderError);
+    expect(Object.keys(seen[0]!)).toEqual(["X-SentiSense-API-Key"]);
+    const missing = (status: number) =>
+      sentisense(
+        ctx(async () => {
+          throw new ProviderError("http", "x", undefined, status);
+        }),
+        "ZZZ",
+      );
+    expect((await missing(404)).row).toBeNull();
+    await expect(missing(500)).rejects.toThrow();
   });
   it("Adanos sends its own key only", async () => {
     const seen: Record<string, string>[] = [];

@@ -55,7 +55,7 @@ it("runs the hosted schedule only when every switch is on", async () => {
   const secret = "c".repeat(32),
     call = async (env: Record<string, string>, header?: string) => {
       vi.unstubAllEnvs();
-      for (const k of [...Object.keys(KEYS), "ADANOS_API_KEY", "SAM_GOV_API_KEY", "SEC_USER_AGENT", "OLLAMA_BASE_URL"]) vi.stubEnv(k, "");
+      for (const k of [...Object.keys(KEYS), "ADANOS_API_KEY", "SENTISENSE_API_KEY", "SAM_GOV_API_KEY", "SEC_USER_AGENT", "OLLAMA_BASE_URL"]) vi.stubEnv(k, "");
       for (const [k, v] of Object.entries({
         CATALYST_SKIP_ENV_FILES: "1",
         DATABASE_URL: url,

@@ -18,9 +18,9 @@ it("holds the ceiling under simultaneous refreshes, then frees it after 31 days"
   expect(await ask("a", 10, { now: days(32) })).not.toBeNull();
 });
 it("keeps scheduled scans ahead of discretionary calls", async () => {
-  expect(scansRemaining(now, days(31))).toBe(124);
+  expect(scansRemaining(now, days(31))).toBe(88);
   expect(await ask("b", 240, { purpose: "investigation", reserveForScans: 240 })).toBeNull();
-  expect(await ask("b", 240, { purpose: "investigation", reserveForScans: 124 })).not.toBeNull();
+  expect(await ask("b", 240, { purpose: "investigation", reserveForScans: 88 })).not.toBeNull();
 });
 it("obeys a lower provider limit and its remaining count", async () => {
   const r = (await ask("c", 240))!;

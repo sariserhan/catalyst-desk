@@ -93,3 +93,18 @@ export const words = (s: string) => {
 const TURN: Record<string, string> = { customer: "supplier", supplier: "customer" };
 /** A stored link says what the second company is to the first. On the second company's page it is read the other way round. */
 export const roleOf = (r: { kind: string; outward: boolean }) => (r.outward ? r.kind : (TURN[r.kind] ?? r.kind));
+/** SentiSense adds what is usual, where the talk is, and its tone. Other services give a count only. */
+export function talkOf(a: { usual?: number | null; tone?: string | null; shares?: { where: string; share: number }[] | null }): string {
+  const tone = { Bullish: "mostly hopeful", Bearish: "mostly worried", Neutral: "mixed" }[a.tone ?? ""],
+    parts = [
+      a.usual != null ? `usually about ${a.usual} a day` : "",
+      (a.shares ?? [])
+        .filter((s) => s.share > 0)
+        .sort((x, y) => y.share - x.share)
+        .slice(0, 3)
+        .map((s) => `${s.where} ${s.share}%`)
+        .join(", "),
+      tone ? `tone ${tone}` : "",
+    ].filter(Boolean);
+  return parts.length ? ` (${parts.join("; ")})` : "";
+}

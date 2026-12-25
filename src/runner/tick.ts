@@ -2,7 +2,7 @@ import { businessLinks, nameIndex, reportText, type Names } from "@/domain/links
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { subjectsOf } from "@/domain/identity";
-import { etDate, marketState, sessionFor, settledSession } from "@/domain/time";
+import { etDate, etInstant, marketState, sessionFor, settledSession } from "@/domain/time";
 import { applyBatch, ensureSessions } from "@/engine/apply";
 import { dueShadow, runCycle } from "@/engine/cycle";
 import { currentConfig } from "@/engine/evaluate";
@@ -12,13 +12,13 @@ import { loadAliases, recheckMatches } from "@/engine/ingest";
 import { ensureAccounts } from "@/engine/shadow";
 import { liveSymbols } from "@/engine/watchlist";
 import { ProviderError, safeFetch, type Fetcher } from "@/providers/http";
-import { adanos, KEYED_ADAPTERS } from "@/providers/keyed";
+import { adanos, KEYED_ADAPTERS, sentisense } from "@/providers/keyed";
 import { FEEDS, PUBLIC_ADAPTERS } from "@/providers/public";
 import type { Adapter, Context, FeedRow, FocusRow } from "@/providers/types";
 import { cached, recordTransfer, type Db } from "@/server/db";
 import type { Env } from "@/server/env";
 import { acquire, release } from "./lease";
-import { reserve, scansRemaining, settle } from "./quota";
+import { lookupsLeft, reserve, scansRemaining, settle } from "./quota";
 
 export const ADAPTERS: Adapter[] = [...PUBLIC_ADAPTERS, ...KEYED_ADAPTERS].sort((a, b) => a.priority - b.priority);
 export const HOLDER = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -61,6 +61,7 @@ export async function registerSources(sql: Db) {
       ["ape:wallstreetbets", "apewisdom", "ApeWisdom wallstreetbets", "aggregate", 90],
       ["adanos:reddit", "adanos", "Adanos Reddit", "aggregate", 90],
       ["adanos:x", "adanos", "Adanos X", "aggregate", 90],
+      ["sentisense", "sentisense", "SentiSense", "aggregate", 90],
     ].map(([id, connector, name, tier, days]) => ({
       id: id as string,
       connector: connector as string,
@@ -72,7 +73,7 @@ export async function registerSources(sql: Db) {
     })),
   ];
   await sql`insert into desk.sources ${sql(rows)} on conflict (id) do nothing`;
-  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus budgeted lookups" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
+  await sql`insert into desk.connectors ${sql([...ADAPTERS.map((a) => ({ id: a.id, coverage: a.coverage })), { id: "adanos", coverage: "Two scans a day of X and Reddit, plus a few lookups a day" }, { id: "sentisense", coverage: "How much 40 stocks a day are talked about, and in what tone" }, { id: "jetstream", coverage: "Bluesky posts that name a tracked company, while the worker runs" }])} on conflict (id) do nothing`;
 }
 /** Backoff doubles from one minute to six hours, with jitter, and never undercuts Retry-After. */
 export function backoffS(failures: number, retryAfterS = 0, random = Math.random()): number {
@@ -123,6 +124,52 @@ export async function compact(sql: Db, now: Date, pressure: number) {
   await sql`delete from desk.jobs where status in ('done','failed') and run_after < ${ago(7)}`;
   await sql`update desk.documents set title = '[expired]', excerpt = '', author = null, url = null, deleted_at = ${now} where expires_at <= ${now} and deleted_at is null`;
 }
+/** Whose turn it is for a scarce lookup: unproven stories first, then what the owner pinned, then the newest news. */
+const URGENT = (sql: Db) =>
+  sql`e.stage in ('unverified','reported','disputed') desc, exists (select 1 from desk.watchlist w where w.instrument_id = i.id and w.pinned) desc, e.last_material_at desc`;
+/** Weekday hours only, because the service updates four times each weekday. The cap is below the free plan's 1,000 a month. */
+const TALK = { cap: 950, perDay: 40, perPass: 4, fromHour: 8, toHour: 20 };
+async function runSentisense(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {
+  if (!o.env.SENTISENSE_API_KEY) return null;
+  const [c] = await sql<
+    { cursor: { asked?: Record<string, string> }; paused: boolean; next_due: Date | null; circuit_until: Date | null }[]
+  >`select cursor, paused, next_due, circuit_until from desk.connectors where id = 'sentisense'`;
+  if (!c || c.paused || (c.circuit_until && c.circuit_until > o.now) || (c.next_due && c.next_due > o.now)) return null;
+  const day = etDate(o.now);
+  if (!sessionFor(day) || o.now < etInstant(day, TALK.fromHour) || o.now >= etInstant(day, TALK.toHour)) return null;
+  const asked = Object.fromEntries(Object.entries(c.cursor.asked ?? {}).filter(([, d]) => d === day)),
+    room = Math.min(TALK.perPass, TALK.perDay - Object.keys(asked).length);
+  if (room <= 0) return null;
+  const picks = await sql<{ symbol: string }[]>`select symbol from (
+      select distinct on (i.symbol) i.symbol, row_number() over (order by ${URGENT(sql)}) turn from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null and i.security_type in ('common','adr')
+      where e.stage in ('unverified','reported','confirmed','disputed') and e.last_material_at > ${new Date(+o.now - 5 * 86_400_000)} and i.symbol <> all(${Object.keys(asked)}) order by i.symbol, turn
+    ) x order by turn limit ${room}`;
+  if (!picks.length) return null;
+  return guarded(sql, "sentisense", 3_600, o, async () => {
+    // Record the names first: a crash must not ask for them again.
+    for (const p of picks) asked[p.symbol] = day;
+    await sql`update desk.connectors set cursor = ${sql.json({ asked })} where id = 'sentisense'`;
+    let records = 0,
+      bytes = 0;
+    const notes: string[] = [];
+    for (const { symbol } of picks) {
+      const r = await reserve(sql, { provider: "sentisense", cap: TALK.cap, cost: 1, purpose: "scan", now: o.now });
+      if (!r) {
+        notes.push("the free allowance is used up");
+        break;
+      }
+      try {
+        const got = await sentisense(ctx, symbol);
+        bytes += got.bytes;
+        if (got.row) await applyBatch(sql, { attention: [got.row], records: 1, bytes: got.bytes }, o.now);
+        records += got.row ? 1 : 0;
+      } finally {
+        await settle(sql, r);
+      }
+    }
+    return { records, bytes, notes, cursor: { asked } };
+  });
+}
 async function runAdanos(sql: Db, o: TickOptions, ctx: Context): Promise<string | null> {
   if (!o.env.ADANOS_API_KEY) return null;
   const [c] = await sql<
@@ -139,16 +186,22 @@ async function runAdanos(sql: Db, o: TickOptions, ctx: Context): Promise<string 
           : null,
     key = slot && `${etDate(o.now)}:${slot}`,
     scan = key && !c.cursor.slots?.includes(key);
+  const [b] = await sql<
+      { window_end: Date; provider_reset: Date | null }[]
+    >`select window_end, provider_reset from desk.quota_buckets where provider = 'adanos'`,
+    windowEnd = b?.provider_reset && b.provider_reset > o.now ? b.provider_reset : new Date(+o.now + 31 * 86_400_000),
+    held = scansRemaining(o.now, windowEnd),
+    // A lookup the owner asked for may go past the day's share, but never into what the scans need.
+    left = scan ? 0 : await lookupsLeft(sql, { provider: "adanos", cap: o.env.ADANOS_WINDOW_CAP, now: o.now, windowEnd });
+  // A recheck that waited a day is no longer about anything new.
+  await sql`update desk.jobs set status = 'done' where kind = 'recheck' and status = 'queued' and run_after < ${new Date(+o.now - 86_400_000)}`;
   const [job] = scan
     ? []
     : await sql<
         { id: string; symbol: string }[]
-      >`select j.id, i.symbol from desk.jobs j join desk.events e on e.id = (j.payload->>'eventId')::bigint join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where j.kind = 'recheck' and j.status = 'queued' and j.run_after <= ${o.now} ${o.symbols ? sql`and i.symbol = any(${o.symbols})` : sql``} order by j.priority, j.run_after limit 1`;
+      >`select j.id, i.symbol from desk.jobs j join desk.events e on e.id = (j.payload->>'eventId')::bigint join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where j.kind = 'recheck' and j.status = 'queued' and j.run_after <= ${o.now} ${o.symbols ? sql`and i.symbol = any(${o.symbols})` : sql``}
+        and (j.priority = 0 or (${left > 0} and not exists (select 1 from desk.attention a where a.source_id like 'adanos:%' and a.issuer_id = e.issuer_id and a.at > ${new Date(+o.now - 20 * 3600_000)}))) order by j.priority, ${URGENT(sql)}, j.run_after limit 1`;
   if (!scan && !job) return null;
-  const [b] = await sql<
-      { window_end: Date; provider_reset: Date | null }[]
-    >`select window_end, provider_reset from desk.quota_buckets where provider = 'adanos'`,
-    held = scansRemaining(o.now, b?.provider_reset ?? new Date(+o.now + 31 * 86_400_000));
   return guarded(sql, "adanos", 60, o, async () => {
     // Record the slot first: a crash must not repeat a scan.
     const cursor = scan ? { slots: [...(c.cursor.slots ?? []), key!].slice(-8) } : c.cursor;
@@ -343,6 +396,10 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
       if ((!o.only || o.only.includes("adanos")) && pressure < 0.9) {
         const r = await runAdanos(sql, o, { ...base, cursor: {}, symbols: [], ciks: [] });
         if (r) ran.adanos = r;
+      }
+      if ((!o.only || o.only.includes("sentisense")) && pressure < 0.9) {
+        const r = await runSentisense(sql, o, { ...base, cursor: {}, symbols: [], ciks: [] });
+        if (r) ran.sentisense = r;
       }
     }
     const sessions = await loadSessions(sql, o.now),
