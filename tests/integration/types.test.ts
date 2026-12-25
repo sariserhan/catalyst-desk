@@ -185,4 +185,9 @@ it("links a headline that says TSMC, but not everyday words that are also a comp
     linked = (text: string) => matchIssuers(text, all).flatMap((m) => (m.status === "linked" ? [m.issuerId] : []));
   expect(linked("TSMC raises its spending plan")).toEqual(["tsmc"]);
   expect(linked("Here stock pickers are propping up fintech")).toEqual([]);
+  // Too common to ask about, unless the ticker is there as well.
+  expect(matchIssuers("Here's why the market fell", all)).toEqual([]);
+  expect(matchIssuers("Here Group (HERE) opens a store", [...all, { issuerId: "here", kind: "symbol", norm: "here" }])[0]).toMatchObject({ status: "linked" });
+  // The parent is not credited with its subsidiary's news.
+  expect(matchIssuers("Brookfield Renewable slips", [alias("brookfield")])[0]?.status).toBe("quarantined");
 });

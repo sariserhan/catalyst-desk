@@ -33,8 +33,14 @@ export const KNOWN_AS: Record<string, string[]> = {
   ZGN: ["Zegna"],
   BP: ["BP plc"],
 };
+/** Words found in headlines about anything at all. Without the company's ticker they are not even worth asking you about. */
+const EMPTY = new Set(["here", "sea", "nice", "sound", "hello", "gravity", "ing"]);
 /** Short names that can only mean the company. */
-const COINED = new Set("tsmc asml bbva spotify shopify novartis embraer globant aercap criteo gerdau qiagen nebius".split(" "));
+const COINED = new Set(
+  "tsmc asml bbva spotify shopify novartis embraer globant aercap criteo gerdau qiagen nebius alibaba ericsson nokia infosys sanofi unilever vodafone equinor netease baidu".split(
+    " ",
+  ),
+);
 export const nameKey = (s: string) => {
   const key = companyKey(s),
     short = key.replace(FORM, "");
@@ -48,7 +54,7 @@ const ORDINARY = new Set(
     .concat([
       "healthcare services",
       "waste management",
-      ..."here sea nice sound hello gravity lion wave tim elastic pics ing copa".split(" "),
+      ..."lion wave tim elastic pics copa brookfield".split(" "),
       "gold fields",
       "edible garden",
       "x financial",
@@ -171,7 +177,7 @@ export function matchIssuers(raw: string, aliases: AliasRow[], about: string[] =
     let m: Match | null = null;
     if (a.kind === "symbol") {
       if (tags.has(a.norm) || listed.has(a.norm)) m = { issuerId: a.issuerId, method: listed.has(a.norm) ? "exchange symbol" : "cashtag", status: "linked" };
-    } else if (a.norm.length >= 3 && hay.includes(` ${a.norm} `)) {
+    } else if (a.norm.length >= 3 && (!EMPTY.has(a.norm) || known.has(a.issuerId)) && hay.includes(` ${a.norm} `)) {
       const everyday = ORDINARY.has(a.norm),
         alone = !everyday && (a.norm.includes(" ") || a.norm.length >= 9 || COINED.has(a.norm)),
         suffixed = [" inc ", " corp ", " corporation ", " plc ", ...(everyday ? [] : [" stock ", " shares "])].some((x) => hay.includes(` ${a.norm}${x}`));
