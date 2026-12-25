@@ -62,12 +62,25 @@ export function connect(url: string, max = 8, regenerable = false): Db {
   });
 }
 
+/**
+ * Supabase's session address allows 15 connections in total, and a hosted site can start more copies than that, so sign-in would fail at random.
+ * Its transaction address, on another port of the same host, is meant for this.
+ */
+export function forServerless(url: string): string {
+  const u = new URL(url);
+  if (u.hostname.endsWith(".pooler.supabase.com") && (u.port || "5432") === "5432") u.port = "6543";
+  return u.href;
+}
 const holder = globalThis as unknown as { __catalystDb?: Db; __catalystMode?: Promise<void> };
 export function db(): Db {
   if (!holder.__catalystDb) {
     const e = env();
     if (!e.DATABASE_URL) throw new Error("DATABASE_URL is not configured");
-    holder.__catalystDb = connect(e.DATABASE_URL, process.env.VERCEL || e.RUNNER_MODE === "vercel" ? 2 : 8, e.APP_MODE === "demo");
+    holder.__catalystDb = connect(
+      process.env.VERCEL ? forServerless(e.DATABASE_URL) : e.DATABASE_URL,
+      process.env.VERCEL || e.RUNNER_MODE === "vercel" ? 2 : 8,
+      e.APP_MODE === "demo",
+    );
   }
   return holder.__catalystDb;
 }
