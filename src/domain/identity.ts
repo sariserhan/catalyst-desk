@@ -14,7 +14,7 @@ export const companyKey = (s: string) => {
 };
 /** A foreign company's legal form, as in "ASML Holding N.V.". Headlines leave it out. */
 const FORM = /( (s a b de c v|s a c i f y a|s a a|s p a|s a|n v|b v|a s|a g|p l c|sociedad anonima|sa|nv|se|ag|ab|asa|oyj|tbk|publ))+$/;
-/** Foreign companies that headlines call something other than their registered name. */
+/** Companies that headlines call something other than their registered name. */
 export const KNOWN_AS: Record<string, string[]> = {
   TSM: ["TSMC", "Taiwan Semiconductor"],
   PHG: ["Philips"],
@@ -24,10 +24,23 @@ export const KNOWN_AS: Record<string, string[]> = {
   MT: ["ArcelorMittal"],
   BUD: ["AB InBev"],
   PSNY: ["Polestar"],
+  SPOT: ["Spotify"],
+  LOGI: ["Logitech"],
+  BBVA: ["BBVA"],
+  LYB: ["LyondellBasell"],
+  MICC: ["Magnum Ice Cream"],
+  FMX: ["FEMSA"],
+  ZGN: ["Zegna"],
+  BP: ["BP plc"],
 };
 /** Short names that can only mean the company. */
-const COINED = new Set(["tsmc", "asml"]);
-export const foreignKey = (s: string) => companyKey(s).replace(FORM, "");
+const COINED = new Set("tsmc asml bbva spotify shopify novartis embraer globant aercap criteo gerdau qiagen nebius".split(" "));
+export const nameKey = (s: string) => {
+  const key = companyKey(s),
+    short = key.replace(FORM, "");
+  // "On AG" and "BP p.l.c." would be left with a word that says nothing.
+  return short.length < 3 ? key : short;
+};
 /** Company names that are also everyday words. On their own they say nothing about who is meant. */
 const ORDINARY = new Set(
   "accelerant acuity adobe aether affirm alamo alight align allot alphabet alps amplitude apple avalon aware ball bandwidth banner bark beeline bill blackberry block bonk booking box braze bullish bumble cactus cadre calumet capstone carnival caterpillar cheer chevron chewy citizens city click coffee coherent compass corning costar crane crawford crocs crown dana dave decent deluxe diagnostics diodes dole donaldson dover dow dreamland eastern employers enact energizer enhanced equitable escalade eve everest exponent fermi figs flex fluent fluor fold forward fossil founder fox freedom frontdoor frontier frontline gaia gap gauzy genius goldmining grab graham grail grande grandstand griffon happen harmonic harrow hawkins hayward highway hippo hub huntsman hyperfine ibex ichor icon immersion innovate intelligent inter interface intrusion kestrel kirby largo lase lazard lear lemonade lindsay lineage lionheart lucid mara marsh match maximus meridian merlin mosaic nerdy neutron news nextdoor noodles nova opera oracle ouster outdoor owlet parsons pattern pearson penumbra people perimeter playboy plexus polaris pool popular porch post powerbank prog progressive quantum radian rectitude reformation reliance revolve rogers root rum scholastic seaboard seer silvia sinclair snail snap snowflake solana southern southland spire star stereotaxis stewards strategy stratum stride strive tapestry target team tidewater toast toro torrid tron troops universal upstart vantage vertex viking vince waters whirlpool wise woodward workday workhorse xylem yeti"
@@ -35,8 +48,9 @@ const ORDINARY = new Set(
     .concat([
       "healthcare services",
       "waste management",
-      ..."here sea nice sound hello gravity lion wave tim".split(" "),
+      ..."here sea nice sound hello gravity lion wave tim elastic pics ing copa".split(" "),
       "gold fields",
+      "edible garden",
       "x financial",
       "up fintech",
       "h world",

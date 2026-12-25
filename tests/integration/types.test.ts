@@ -1,6 +1,7 @@
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { applyBatch, plainName } from "@/engine/apply";
-import { foreignKey, matchIssuers } from "@/domain/identity";
+import { nameKey, matchIssuers } from "@/domain/identity";
 import { eligibility } from "@/domain/measures";
 import type { Db } from "@/server/db";
 import { testDatabase } from "./db";
@@ -137,14 +138,20 @@ it("finds AT&T by its ticker or full name, not in other people's words", () => {
   ]);
 });
 it("knows a foreign company by the name headlines use", () => {
-  expect(["ASML Holding N.V.", "Cemex, S.A.B. de C.V.", "Equinor ASA", "Genmab A/S", "Eco Wave Power Global AB (publ)", "Se"].map(foreignKey)).toEqual([
-    "asml",
-    "cemex",
-    "equinor",
-    "genmab",
-    "eco wave power global",
-    "se",
-  ]);
+  expect(
+    [
+      "ASML Holding N.V.",
+      "Cemex, S.A.B. de C.V.",
+      "Equinor ASA",
+      "Genmab A/S",
+      "Eco Wave Power Global AB (publ)",
+      "Se",
+      "On AG",
+      "Novo Nordisk A/S",
+      "Spotify Technology S.A.",
+      "Visa Inc.",
+    ].map(nameKey),
+  ).toEqual(["asml", "cemex", "equinor", "genmab", "eco wave power global", "se", "on ag", "novo nordisk", "spotify technology", "visa"]);
 });
 it("lets a foreign company through every check an American one passes, and nothing that is not a share of a company", () => {
   const bars = Array.from({ length: 80 }, (_, i) => ({ date: `d${i}`, open: 100, high: 102, low: 99, close: 100, volume: 5_000_000 })),
@@ -163,6 +170,14 @@ it("lets a foreign company through every check an American one passes, and nothi
       );
   expect(["common", "adr", "fund", "unit", "warrant", "preferred", "right", "note", "unknown"].filter((t) => judge(t).eligible)).toEqual(["common", "adr"]);
   expect(judge("adr", 0.01).reasons).toEqual(["dollar volume below minimum"]);
+});
+it("shortens the names already on file and retires the long ones, but not a name that would say nothing", async () => {
+  const [v] = await sql`select issuer_id from desk.instruments where symbol = 'V'`,
+    file = await readFile("migrations/0010_names_without_legal_forms.sql", "utf8");
+  await sql`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select ${v!.issuer_id}, 'name', n, n, 'directory', ${at(1)} from unnest(${["novo nordisk a s", "fomento mexicano s a b de c v", "on ag", "visa usa"]}::text[]) n`;
+  await sql.begin((tx) => tx.unsafe(file));
+  const live = await sql`select norm from desk.aliases where issuer_id = ${v!.issuer_id} and kind = 'name' and valid_to is null order by 1`;
+  expect(live.map((r) => r.norm)).toEqual(["fomento mexicano", "novo nordisk", "on ag", "visa", "visa usa"]);
 });
 it("links a headline that says TSMC, but not everyday words that are also a company", () => {
   const alias = (norm: string) => ({ issuerId: norm, kind: "name", norm }),

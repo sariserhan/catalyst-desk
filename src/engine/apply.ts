@@ -1,4 +1,4 @@
-import { companyKey, foreignKey, KNOWN_AS, norm } from "@/domain/identity";
+import { KNOWN_AS, nameKey, norm } from "@/domain/identity";
 import { etDate, etInstant, minutes, sessionsBetween, addDays } from "@/domain/time";
 import type { Batch, BarRow } from "@/providers/types";
 import type { Db, Tx } from "@/server/db";
@@ -225,14 +225,14 @@ async function settleTypes(tx: Tx, now: Date) {
     where i.valid_to is null and (i.security_type = 'adr' or (i.stated_type = 'common' and i.security_type = 'common')) and not exists (select 1 from desk.aliases a where a.issuer_id = s.id and a.kind = 'name' and a.valid_to is null) group by s.id`;
   for (const n of nameless) {
     const name = plainName(n.name),
-      key = n.foreign ? foreignKey(name) : companyKey(name);
+      key = nameKey(name);
     if (n.foreign && name !== n.name) await tx`update desk.issuers set name = ${name} where id = ${n.issuer}`;
     if (key.length >= 3)
       await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) values (${n.issuer}, 'name', ${name}, ${key}, 'directory', ${now}) on conflict do nothing`;
   }
   const also = Object.entries(KNOWN_AS).flatMap(([symbol, names]) => names.map((name) => ({ symbol, name, key: norm(name) })));
   await tx`insert into desk.aliases (issuer_id, kind, value, norm, source, valid_from) select i.issuer_id, 'name', x.name, x.key, 'directory', ${now} from jsonb_to_recordset(${tx.json(also)}) as x(symbol text, name text, key text)
-    join desk.instruments i on i.symbol = x.symbol and i.valid_to is null and i.security_type = 'adr'
+    join desk.instruments i on i.symbol = x.symbol and i.valid_to is null and i.security_type in ('common','adr')
     where not exists (select 1 from desk.aliases a where a.issuer_id = i.issuer_id and a.kind = 'name' and a.norm = x.key and a.valid_to is null) on conflict do nothing`;
 }
 async function applyTypes(sql: Db, types: NonNullable<Batch["types"]>, now: Date) {
@@ -254,7 +254,7 @@ async function applyDirectory(sql: Db, rows: NonNullable<Batch["directory"]>, no
   const data = rows.map((r) => ({
     ...r,
     issuerName: clean(r.name),
-    key: companyKey(clean(r.name)),
+    key: nameKey(clean(r.name)),
     id: `ins:${r.symbol}:${day}`,
     issuer: `iss:${r.symbol}:${day}`,
     symKey: norm(r.symbol),
