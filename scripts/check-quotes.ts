@@ -50,8 +50,8 @@ try {
   } else {
     const read = async () => {
         const [r] = await sql<
-          { n: number; received: Date | null }[]
-        >`select count(distinct instrument_id)::int n, max(received_at) received from desk.quotes where received_at >= ${state.session!.openAt} and at >= ${state.session!.openAt}`;
+          { received: Date | null }[]
+        >`select max(received_at) received from desk.quotes where received_at >= ${state.session!.openAt} and at >= ${state.session!.openAt}`;
         return r!;
       },
       before = await read();
@@ -59,7 +59,6 @@ try {
     await wait(75_000);
     const after = await read(),
       at = new Date();
-    say(after.n >= symbols.length * 0.8, `${after.n} of ${symbols.length} symbols have a price from today's session`);
     say(
       !!after.received && +at - +after.received < 180_000,
       `last prices arrived ${after.received ? `${Math.round((+at - +after.received) / 1000)} seconds ago` : "never"}`,
@@ -71,6 +70,12 @@ try {
       priced = today.filter((m) => m.quote!.bid && m.quote!.ask),
       crossed = priced.filter((m) => m.quote!.bid! > m.quote!.ask!),
       stale = today.filter((m) => +at - +m.quote!.at > 5 * 60_000);
+    // The chosen symbols change during the day, so only today's current choice is counted.
+    const missing = symbols.filter((x) => !today.some((m) => m.instrument.symbol === x));
+    say(
+      today.length >= symbols.length * 0.8,
+      `${today.length} of ${symbols.length} chosen symbols have a price from today's session${missing.length ? `, missing: ${missing.join(", ")}` : ""}`,
+    );
     say(priced.length >= symbols.length * 0.7, `${priced.length} have both a bid and an ask, ${stale.length} are older than 5 minutes`);
     say(crossed.length < 3, `${crossed.length} have a bid above the ask`);
     say(s.spyMove !== null, s.spyMove === null ? "SPY has no move today" : `SPY is ${(s.spyMove * 100).toFixed(2)}% today`);
