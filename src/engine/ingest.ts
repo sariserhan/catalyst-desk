@@ -3,7 +3,7 @@ import { subjectsOf, socialMatches, canonicalUrl, companyKey, sha, similarity, t
 import { dealTarget, extract, familyOf, sameStep, type ExtractContext, type Stage, type Tier, type Told } from "@/domain/extract";
 import { scheduledDate } from "@/domain/schedule";
 import { etDate } from "@/domain/time";
-import { cached, type Db, type Tx } from "@/server/db";
+import { cached, cachedGroups, type Db, type Tx } from "@/server/db";
 
 export interface DocumentInput {
   externalId: string;
@@ -307,26 +307,35 @@ export async function recheckMatches(sql: Db, now: Date): Promise<{ dropped: num
 }
 /** Joins stored events that the arrival rules would now keep as one. The best supported one stays and is not marked as fresh, so an old story does not look new. */
 async function foldRepeats(tx: Tx, now: Date): Promise<number> {
-  const stored = await cached<
-      {
-        id: string;
-        issuer_id: string;
-        issuer: string;
-        family: string;
-        stage: Stage;
-        at: Date;
-        told: Told[];
-        routine: boolean;
-        counterparty: string | null;
-        party: string | null;
-      }[]
-    >(
+  const ids = (
+      await cached<{ id: string }[]>(
+        tx,
+        "repeat-ids",
+        () => tx`select e.id::text from desk.events e
+      where e.family in ('regulatory','insider','merger') and e.stage in ('unverified','reported','confirmed') and e.first_detected_at > ${new Date(+now - 15 * 24 * HOUR)}
+      order by array_position(array['confirmed','reported','unverified'], e.stage), e.id`,
+      )
+    ).map((e) => e.id),
+    stored = await cachedGroups<{
+      id: string;
+      issuer_id: string;
+      issuer: string;
+      family: string;
+      stage: Stage;
+      at: Date;
+      told: Told[];
+      routine: boolean;
+      counterparty: string | null;
+      party: string | null;
+    }>(
       tx,
       "repeats",
-      () => tx`
+      ids,
+      "id",
+      (some) => tx`
       select e.id, e.issuer_id, s.name issuer, e.family, e.stage, e.counterparty, null party, e.first_detected_at at, jsonb_agg(jsonb_build_object('title', o.title, 'body', o.excerpt) order by c.id) told, bool_and(o.form_type = '4' and c.facts->>'insiderCode' is distinct from 'P') is true routine
       from desk.events e join desk.issuers s on s.id = e.issuer_id join desk.claims c on c.event_id = e.id join desk.documents o on o.id = c.document_id
-      where e.family in ('regulatory','insider','merger') and e.stage in ('unverified','reported','confirmed') and e.first_detected_at > ${new Date(+now - 15 * 24 * HOUR)}
+      where e.id = any(${some}::bigint[])
       group by e.id, s.name order by array_position(array['confirmed','reported','unverified'], e.stage), e.id`,
     ),
     // Folding adds to these, so the shared copy is left alone.

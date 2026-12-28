@@ -4,6 +4,7 @@ import { sessionsBetween } from "@/domain/time";
 import { applyBatch } from "@/engine/apply";
 import { evaluateEvent } from "@/engine/evaluate";
 import { snapshot } from "@/engine/market";
+import { cachedGroups } from "@/server/db";
 import { bar, DAY, later, scene, T } from "./scene";
 let w: Awaited<ReturnType<typeof scene>>;
 beforeAll(async () => {
@@ -55,4 +56,33 @@ it("continues a running volume from what is stored, and compares each stock at i
   const s = await snapshot(w.sql, T, DEFAULTS),
     nws = [...s.items.values()].find((x) => x.instrument.symbol === "NWS")!;
   expect(nws.relVolume).toBeCloseTo(3);
+});
+it("reads again only the groups that changed, and always returns what is stored", async () => {
+  await w.sql`insert into desk.settings select 'g' || (i % 5) || ':' || i, to_jsonb(i), now() from generate_series(1, 20) i`;
+  const asked: string[][] = [],
+    query = (ids: string[]) => {
+      asked.push(ids);
+      return w.sql`select split_part(key, ':', 1) g, value n from desk.settings where split_part(key, ':', 1) = any(${ids}) order by value`;
+    },
+    read = (groups: string[]) => cachedGroups<{ g: string; n: number }>(w.sql, "pieces", groups, "g", query, true),
+    truth = async (groups: string[]) =>
+      (
+        await Promise.all(
+          groups.map((g) => w.sql`select split_part(key, ':', 1) g, value n from desk.settings where split_part(key, ':', 1) = ${g} order by value`),
+        )
+      ).flatMap((r) => [...r]);
+  const every = ["g3", "g0", "g1", "g2", "g4"];
+  expect(await read(every)).toEqual(await truth(every));
+  asked.length = 0;
+  expect(await read(every)).toEqual(await truth(every));
+  expect(asked).toHaveLength(1);
+  await w.sql`update desk.settings set value = '99' where key = 'g2:7'`;
+  asked.length = 0;
+  expect(await read(every)).toEqual(await truth(every));
+  expect(asked.at(-1)).toEqual(["g2"]);
+  await w.sql`delete from desk.settings where key like 'g1:%'`;
+  expect(await read(every)).toEqual(await truth(every));
+  expect(await read(["g4", "g0"])).toEqual(await truth(["g4", "g0"]));
+  expect(await read([])).toEqual([]);
+  expect(await read(every)).toEqual(await truth(every));
 });
