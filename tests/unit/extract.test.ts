@@ -111,3 +111,21 @@ it("reads the numbered items of a current report by their fixed meaning", () => 
   expect(read("Item 8.01 Other Events. The contract was awarded, as described in Item 5.02 above.").direction).toBe("positive");
   expect(read("Item 5.02 Departure. The Board approved it.", "10-Q").direction).toBe("positive");
 });
+it("tells a bank's notes to savers from a sale of new shares", () => {
+  const read = (formType: string, text: string) => extract(`${formType} filed by Northwind`, text, { tier: "primary", formType });
+  for (const [form, text] of [
+    ["424B2", "Pricing supplement. Auto Callable Contingent Interest Notes linked to the common stock of Acme due 2029"],
+    ["424B2", "$11,164,000 Buffer Autocallable GEARS Linked to the Nasdaq-100 Index due 2029"],
+    ["424B3", "The following is a summary of the terms of the notes offered by the preliminary pricing supplement hyperlinked below."],
+  ] as const)
+    expect(read(form, text)).toMatchObject({ family: "other", direction: "unknown" });
+  for (const [form, text] of [
+    ["424B5", "Prospectus supplement. We are offering 456,000 shares of our common stock"],
+    ["424B5", "Up to $3,100,000 Common Stock. We have entered into an At-The-Market Issuance Sales Agreement"],
+    ["424B3", "Up to 1,040,000 Ordinary Shares Offered by the Selling Shareholders"],
+    ["424B2", "Pricing supplement. Convertible senior notes due 2030"],
+    ["424B2", "5.25% Senior Notes due 2031"],
+    ["S-1", "Structured notes linked to the index"],
+  ] as const)
+    expect(read(form, text)).toMatchObject({ family: "financing", direction: "negative" });
+});

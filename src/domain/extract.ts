@@ -172,12 +172,21 @@ export function filingItems(text: string): "bad" | "routine" | null {
   const found = [...text.matchAll(/\bItem\s+(\d\.\d\d)\b\.?\s*(?=[A-Z])/g)].map((m) => m[1]!);
   return found.some((x) => BAD_ITEMS.has(x)) ? "bad" : found.length && found.every((x) => ROUTINE_ITEMS.has(x)) ? "routine" : null;
 }
+const NOTE =
+    /\b(?:pricing supplement|product supplement|underlying supplement|index supplement|medium[- ]term notes|structured (?:notes|investments)|market[- ]linked|auto[- ]?callable|linked to the|(?:contingent (?:coupon|income|interest)|buffered|barrier|leveraged|digital|trigger|callable|fixed rate|floating rate|step[- ]up)\b[^.]{0,80}\b(?:notes|securities|certificates)|(?:notes|securities|certificates)\b[^.]{0,60}\blinked to)\b/i,
+  SHARES = /\bconvertible\b|\bat[- ]the[- ]market\b|\bshares? offered by\b|\b(?:we are|is) offering\b[^.]{0,60}\b(?:shares|units|warrants)\b/i;
+/**
+ * Banks sell notes to savers under the same form names that other companies use to sell new shares, dozens a day. These create no shares, so they are
+ * no news about the bank. The filing has to say it is such a note, and anything that sells or converts into shares never counts as one.
+ */
+export const bankNote = (formType: string | null | undefined, text: string) => /^424B[2358]/.test(formType ?? "") && NOTE.test(text) && !SHARES.test(text);
 export const familyOf = (text: string) => FAMILIES.find(([, re]) => re.test(text))?.[0] ?? "other";
 export function extract(title: string, body: string, ctx: ExtractContext): Extracted {
   const text = `${title}. ${body}`,
     // An article mentions many things in passing. Its headline says what happened. Filings, posts and your own notes are read whole.
     scope = ctx.formType || ctx.tier === "social" || ctx.tier === "owner" ? text : title,
-    denial = !ctx.known && DENIAL.test(scope);
+    note = bankNote(ctx.formType, text),
+    denial = !ctx.known && !note && DENIAL.test(scope);
   let family = familyOf(scope);
   if (!ctx.formType && ["accountable", "social"].includes(ctx.tier) && reportsNothing(title, body, scope, family, ctx.tier)) family = "other";
   if (ctx.insiderCode || ctx.formType === "4") family = "insider";
@@ -193,6 +202,7 @@ export function extract(title: string, body: string, ctx: ExtractContext): Extra
     direction = "negative";
     if (family === "other") family = "regulatory";
   } else if (items === "routine" && direction !== "negative" && family !== "financing") direction = "unknown";
+  if (note) [family, direction] = ["other", "unknown"];
   if (denial) direction = "negative";
   if (ctx.known) ({ family, direction } = ctx.known);
   const stage: Stage = denial
