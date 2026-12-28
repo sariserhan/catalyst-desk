@@ -3,7 +3,7 @@ import { decide, type Credit, type Facts } from "@/domain/decide";
 import { sha } from "@/domain/identity";
 import { buildPlan, type Plan } from "@/domain/plan";
 import { etDate } from "@/domain/time";
-import { cached, type Db, type Q } from "@/server/db";
+import { cached, cachedGroups, type Db, type Q } from "@/server/db";
 import { baselinesFor, binariesInHold, view, type Baseline, type Snapshot } from "./market";
 
 export async function currentConfig(sql: Db, now: Date): Promise<{ id: string; params: Params }> {
@@ -139,7 +139,7 @@ async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: str
     ),
     issuers = [...new Set(events.map((e) => e.issuer_id))];
   const [evidence, adverse, binary, previous, equity, baselines] = await Promise.all([
-    cached<EvidenceRow[]>(sql, name("evidence"), () => evidenceOf(sql, ids, s)),
+    cachedGroups<EvidenceRow>(sql, name("evidence"), ids, "event_id", (some) => evidenceOf(sql, some, s)),
     cached<{ id: string; issuer_id: string; title: string; last_material_at: Date }[]>(
       sql,
       name("adverse"),

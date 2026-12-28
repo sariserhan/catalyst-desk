@@ -11,6 +11,11 @@ export async function trackOutcomes(sql: Db, s: Snapshot) {
   await sql`insert into desk.outcomes (event_id, instrument_id, cohort, decided_at, decision_state, reject_reason, family, relation, source_tier, prior_close_move, config_id)
     select distinct on (d.event_id, d.config_id) d.event_id, d.instrument_id, 'config:' || d.config_id, d.decided_at, d.state, d.blockers->0->>'text', e.family, e.relation, (select o.tier from desk.claims c join desk.documents x on x.id = c.document_id join desk.sources o on o.id = x.source_id where c.event_id = e.id order by c.id limit 1), null, d.config_id
     from desk.decisions d join desk.events e on e.id = d.event_id where d.decided_at <= ${s.now} and not exists (select 1 from desk.outcomes o where o.event_id = d.event_id and o.policy is null and o.cohort = 'config:' || d.config_id) order by d.event_id, d.config_id, d.decided_at on conflict do nothing`;
+  // Only what this pass can change: a waiting record whose stock has a usable price now or that waited too long, and a started one with a mark due.
+  const priced = s.state.phase === "open" ? [...s.items.values()].filter((m) => m.quote?.bid && m.quote.ask && !m.halted).map((m) => m.instrument.id) : [],
+    done = s.sessions.filter((x) => x.closeAt <= s.now),
+    late = done.at(-3)?.openAt ?? new Date(0),
+    by = (n: number) => done.at(-n)?.date ?? "0001-01-01";
   const rows = await cached<
     {
       id: string;
@@ -26,7 +31,9 @@ export async function trackOutcomes(sql: Db, s: Snapshot) {
     sql,
     "tracking",
     () =>
-      sql`select id, instrument_id, decided_at, anchor_at, anchor_price, spy_anchor, sector_anchor, horizons from desk.outcomes where status = 'tracking' order by id`,
+      sql`select id, instrument_id, decided_at, anchor_at, anchor_price, spy_anchor, sector_anchor, horizons from desk.outcomes where status = 'tracking' and case when anchor_at is null then instrument_id = any(${priced}::text[]) or decided_at < ${late}
+        else (not horizons ? '1h' and anchor_at <= ${new Date(+s.now - 3600_000)}) or exists (select 1 from (values ('s1', ${by(1)}::date), ('s3', ${by(3)}::date), ('s5', ${by(5)}::date), ('s10', ${by(10)}::date)) h(k, d)
+          where not horizons ? h.k and (anchor_at at time zone 'America/New_York')::date <= h.d) end order by id`,
   );
   const bench = (symbol: string | undefined) => [...s.items.values()].find((m) => m.instrument.symbol === symbol);
   for (const o of rows) {
@@ -63,9 +70,9 @@ export async function trackOutcomes(sql: Db, s: Snapshot) {
               >`select close p from desk.daily_bars where instrument_id = ${id} and session_date = ${ses!.date} and available_at <= ${s.now} and not imported limit 1`;
         return r ? Number(r.p) : null;
       };
-      const [p, a, b] = await Promise.all([price(o.instrument_id), price(spy?.instrument.id), price(etf?.instrument.id)]),
-        wait = +s.now - +due < 24 * 3600_000;
-      if (p === null && wait) continue;
+      const p = await price(o.instrument_id);
+      if (p === null && +s.now - +due < 24 * 3600_000) continue;
+      const [a, b] = await Promise.all([price(spy?.instrument.id), price(etf?.instrument.id)]);
       const r = (x: number | null, base: string | null) => (x !== null && base ? x / Number(base) - 1 : null);
       marks[h] = { ret: r(p, o.anchor_price), spy: r(a, o.spy_anchor), sector: r(b, o.sector_anchor), status: p === null ? "missing" : "ok" };
       changed = true;

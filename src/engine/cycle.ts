@@ -12,13 +12,14 @@ import { refreshWatchlist } from "./watchlist";
 const HOUR = 3600_000;
 /** Rumors are rechecked at 2, 24 and 72 hours and lapse after three quiet sessions. */
 async function maintainEvents(sql: Db, s: Snapshot) {
+  // A story lapses after three sessions, which is never less than two days, so younger ones are only read when a recheck is due.
   const open = await cached<
     { id: string; stage: string; first_detected_at: Date; last_material_at: Date; milestone_at: Date | null; recheck_at: Date | null }[]
   >(
     sql,
     "open-events",
     () =>
-      sql`select id, stage, first_detected_at, last_material_at, milestone_at, recheck_at from desk.events where stage in ('unverified','reported') and first_detected_at <= ${s.now} order by id`,
+      sql`select id, stage, first_detected_at, last_material_at, milestone_at, recheck_at from desk.events where stage in ('unverified','reported') and first_detected_at <= ${s.now} and (last_material_at < ${new Date(+s.now - 36 * HOUR)} or recheck_at <= ${s.now}) order by id`,
   );
   for (const e of open) {
     const end = nthSession(etDate(e.last_material_at), 3, s.sessions)?.closeAt;

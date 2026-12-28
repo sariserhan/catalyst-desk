@@ -100,6 +100,31 @@ export async function ready(): Promise<Db> {
 }
 
 const kept = new Map<string, { mark: string; rows: unknown }>();
+const parts = new Map<string, Map<string, { mark: string; rows: object[] }>>();
+/**
+ * For a large list that falls into groups, of which a few change at a time. The server first sends one fingerprint per group, then only the groups that differ.
+ * `query` is given the groups to read. Groups come back in the order they were asked for, each in the order of its own query.
+ */
+export async function cachedGroups<T extends object>(
+  sql: Q,
+  name: string,
+  groups: string[],
+  key: string,
+  query: (ids: string[]) => postgres.PendingQuery<any>,
+): Promise<T[]> {
+  if (!remote) return (await query(groups)) as unknown as T[];
+  const had = parts.get(name) ?? new Map<string, { mark: string; rows: object[] }>(),
+    marks = await sql<
+      { id: string; mark: string }[]
+    >`select id, md5(string_agg(line, '|' order by line)) mark from (select ${sql(key)}::text id, g::text line from (${query(groups)}) g) x group by id`,
+    stale = marks.filter((m) => had.get(m.id)?.mark !== m.mark).map((m) => m.id),
+    fresh = stale.length
+      ? Map.groupBy((await query(stale)) as unknown as object[], (r) => String((r as Record<string, unknown>)[key]))
+      : new Map<string, object[]>(),
+    now = new Map(marks.map((m) => [m.id, fresh.has(m.id) ? { mark: m.mark, rows: fresh.get(m.id)! } : had.get(m.id)!] as const).filter(([, v]) => v));
+  parts.set(name, now);
+  return groups.flatMap((g) => (now.get(g)?.rows ?? []) as T[]);
+}
 /**
  * For large lists that rarely change. A remote server first sends a fingerprint of the exact result, and the rows only if it differs from the copy held here.
  * Hosted plans limit transfer. A local database has no such limit, so it is read directly.
