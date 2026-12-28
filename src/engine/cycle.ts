@@ -110,7 +110,12 @@ const RENEW = 40;
  * Only the newest stories are judged in every round. An older one is judged again when the daily check of its stock says something else than its last decision
  * did, a few at a time. Returns whether more are waiting.
  */
-async function renewOlder(sql: Db, s: Snapshot, cfg: { id: string; params: Params }, deadline?: number): Promise<boolean> {
+async function renewOlder(
+  sql: Db,
+  s: Snapshot,
+  cfg: { id: string; params: Params },
+  o: { deadline?: number; least?: number; cut: () => void },
+): Promise<boolean> {
   const last = s.sessions.filter((x) => x.closeAt <= s.now).at(-1)?.date;
   if (!last) return false;
   const due = (
@@ -126,7 +131,7 @@ async function renewOlder(sql: Db, s: Snapshot, cfg: { id: string; params: Param
     due.slice(0, RENEW).map((e) => e.id),
     s,
     cfg,
-    { deadline, renew: true },
+    { ...o, renew: true },
   );
   return done.length > 0 && done.length < due.length;
 }
@@ -135,9 +140,11 @@ export async function runCycle(
   sql: Db,
   now: Date,
   cfg: { id: string; params: Params },
-  o: { since: Date; shadow: boolean; deadline?: number },
+  o: { since: Date; shadow: boolean; deadline?: number; least?: number },
 ): Promise<{ snapshot: Snapshot; evaluated: Evaluated[]; more: boolean }> {
-  const s = await snapshot(sql, now, cfg.params);
+  let cut = false;
+  const s = await snapshot(sql, now, cfg.params),
+    time = { deadline: o.deadline, least: o.least, cut: () => void (cut = true) };
   // Risk on open positions always comes before anything new.
   await processPositions(sql, s, cfg);
   await maintainEvents(sql, s);
@@ -152,7 +159,7 @@ export async function runCycle(
     events.map((e) => e.id),
     s,
     cfg,
-    { deadline: o.deadline },
+    time,
   );
   if (o.shadow) {
     await runShadow(sql, s, cfg, new Set(evaluated.filter((e) => e.state === "paper_candidate").map((e) => e.eventId)));
@@ -162,8 +169,8 @@ export async function runCycle(
   await eventAlerts(sql, s, o.since);
   if (o.shadow) await refreshWatchlist(sql, s);
   // Last, so it never delays anything new, and apart from the list above, so an old story starts no simulated trade.
-  const more = await renewOlder(sql, s, cfg, o.deadline);
-  return { snapshot: s, evaluated, more };
+  const more = await renewOlder(sql, s, cfg, time);
+  return { snapshot: s, evaluated, more: more || cut };
 }
 export const dueShadow = (last: Date | null, now: Date) => !last || minutes(last, now) >= 15 || Math.floor(+now / 900_000) !== Math.floor(+last / 900_000);
 

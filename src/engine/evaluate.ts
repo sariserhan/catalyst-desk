@@ -184,15 +184,22 @@ export async function evaluateEvents(
   eventIds: (string | number)[],
   s: Snapshot,
   cfg: { id: string; params: Params },
-  /** `renew` records a decision even where the usual rules would keep the last one. */
-  o: { account?: string; deadline?: number; renew?: boolean } = {},
+  /**
+   * `renew` records a decision even where the usual rules would keep the last one. `least` is the time in ms this step gets once its data is loaded, even past
+   * the deadline: a slow connection must not leave stories unjudged. `cut` is called if time runs out before the end.
+   */
+  o: { account?: string; deadline?: number; least?: number; renew?: boolean; cut?: () => void } = {},
 ): Promise<Evaluated[]> {
   const ids = [...new Set(eventIds.map(String))],
     out: Evaluated[] = [];
   if (!ids.length) return out;
   const known = await load(sql, ids, s, cfg.params, o.account ?? "owner", o.renew ? "renewed" : ids.length > 1 ? "all" : "one");
+  const until = o.deadline && Math.max(o.deadline, o.least ? Date.now() + o.least : 0);
   for (const id of ids) {
-    if (o.deadline && Date.now() > o.deadline) break;
+    if (until && Date.now() > until) {
+      o.cut?.();
+      break;
+    }
     const r = await evaluateOne(sql, id, s, cfg, known, o.renew);
     if (r) out.push(r);
   }

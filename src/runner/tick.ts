@@ -60,6 +60,8 @@ export interface TickOptions {
   force?: boolean;
   holder?: string;
   symbols?: string[];
+  /** Time in ms that judging stories always gets once the data is loaded. Only for a runner nobody stops at the deadline. */
+  least?: number;
 }
 export interface TickResult {
   ran: Record<string, string>;
@@ -673,12 +675,15 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
     if (!o.force && !shadow && nothingNew(before, { ...news, phase, at, watching: marketWatch(at) })) return { ran, quiet: true, evaluated: 0 };
     // Forgotten until the round is finished, so one that fails or runs out of time is repeated.
     rounds.delete(sql);
+    // Loading over a slow connection plus that extra time can outlast the first lease.
+    if (o.least && !(await acquire(sql, "runner", holder, 150))) return { ran, skipped: "another runner took over", evaluated: 0 };
     const { evaluated, more } = await runCycle(sql, at, cfg, {
       since: before && last && before.at < last ? before.at : (last ?? new Date(+o.now - 60_000)),
       shadow,
       deadline: o.deadline,
+      least: o.least,
     });
-    if (!more && Date.now() < o.deadline) rounds.set(sql, { mark: news.mark, phase, at });
+    if (!more) rounds.set(sql, { mark: news.mark, phase, at });
     return { ran, evaluated: evaluated.length };
   } finally {
     await recordTransfer(sql, o.now).catch(() => {});

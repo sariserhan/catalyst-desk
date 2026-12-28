@@ -132,3 +132,21 @@ it("judges an older story again when the daily check of its stock changes, once,
   expect(await all()).toHaveLength(n + 3);
   expect(await w.sql`select 1 from desk.positions`).toHaveLength(trades);
 });
+it("still judges stories when loading took all the time, and repeats a round that was cut short", async () => {
+  const flip = async (ok: boolean) => w.sql`update desk.eligibility set eligible = ${ok}, reasons = '{}' where as_of = '2026-09-15'`,
+    now = async () =>
+      (
+        await w.sql<
+          { ok: boolean }[]
+        >`select (features->>'eligible')::boolean ok from desk.decisions where event_id = ${w.event} order by decided_at desc, id desc limit 1`
+      )[0]!.ok,
+    late = { deadline: Date.now() - 1 };
+  await flip(false);
+  expect(await quiet(840, late)).toBe(false);
+  expect(await now()).toBe(true);
+  // Nothing new has arrived since, but the last round did not finish.
+  expect(await quiet(845, late)).toBe(false);
+  expect(await quiet(850, { ...late, least: 15_000 })).toBe(false);
+  expect(await now()).toBe(false);
+  await settle(855);
+});

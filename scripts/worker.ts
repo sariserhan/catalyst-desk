@@ -41,7 +41,7 @@ if (e.APP_MODE === "demo") {
   if (!e.ENABLE_COLLECTION) log("ENABLE_COLLECTION is false, so no source is contacted");
   while (!stop.signal.aborted) {
     try {
-      const r = await tick(sql, { now: new Date(), deadline: Date.now() + 50_000, env: e });
+      const r = await tick(sql, { now: new Date(), deadline: Date.now() + 50_000, least: 15_000, env: e });
       if (r.skipped) log(r.skipped);
       else if (Object.keys(r.ran).length)
         log(
