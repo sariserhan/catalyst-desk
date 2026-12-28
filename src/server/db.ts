@@ -99,11 +99,12 @@ export async function ready(): Promise<Db> {
   return sql;
 }
 
-const kept = new Map<string, { mark: string; rows: unknown }>();
-const parts = new Map<string, { mark: string; asked: string; groups: Map<string, { mark: string; rows: object[] }> }>();
+const kept = new Map<string, { mark: string; rows: object[]; codes: string[] | null }>();
+const parts = new Map<string, { mark: string; groups: Map<string, { mark: string; rows: object[] }> }>();
 /**
- * For a large list that falls into groups, of which a few change at a time. The server first sends one fingerprint for everything. If that differs it sends
- * one for each group, and then only the groups that changed. Groups come back in the order they were asked for, each in the order of its own query.
+ * For a large list that falls into groups, of which a few change at a time. The server compares one fingerprint of everything with the copy held here. If it
+ * differs it sends a short one for each group, and then only the groups that changed. Groups come back in the order they were asked for, each in the order of
+ * its own query.
  */
 export async function cachedGroups<T extends object>(
   sql: Q,
@@ -115,26 +116,31 @@ export async function cachedGroups<T extends object>(
 ): Promise<T[]> {
   if (!always && !remote) return (await query(groups)) as unknown as T[];
   const had = parts.get(name),
-    asked = groups.join(),
-    each = () =>
-      sql`select id, md5(string_agg(line, '|' order by line)) mark from (select ${sql(key)}::text id, cached_row::text line from (${query(groups)}) cached_row) x group by id`,
     all = (m: Map<string, { rows: object[] }>) => groups.flatMap((g) => (m.get(g)?.rows ?? []) as T[]),
-    [whole] = await sql<{ mark: string }[]>`select md5(coalesce(string_agg(id || mark, '|' order by id), '')) mark from (${each()}) y`;
-  if (had && had.mark === whole!.mark && had.asked === asked) return all(had.groups);
-  const marks = (await each()) as unknown as { id: string; mark: string }[],
-    stale = marks.filter((m) => had?.groups.get(m.id)?.mark !== m.mark).map((m) => m.id),
+    [r] = await sql<
+      { mark: string; each: Record<string, string> | null }[]
+    >`select mark, case when mark is distinct from ${had?.mark ?? null}::text then each end each from (
+      select md5(coalesce(string_agg(id || mark, '|' order by id), '')) mark, jsonb_object_agg(id, left(mark, 16)) each from (
+        select id, md5(string_agg(line, '|' order by line)) mark from (select ${sql(key)}::text id, cached_row::text line from (${query(groups)}) cached_row) x group by id) y) z`;
+  if (had && had.mark === r!.mark) return all(had.groups);
+  const marks = Object.entries(r!.each ?? {}),
+    stale = marks.filter(([id, mark]) => had?.groups.get(id)?.mark !== mark).map(([id]) => id),
     fresh = stale.length
-      ? Map.groupBy((await query(stale)) as unknown as object[], (r) => String((r as Record<string, unknown>)[key]))
+      ? Map.groupBy((await query(stale)) as unknown as object[], (x) => String((x as Record<string, unknown>)[key]))
       : new Map<string, object[]>(),
-    now = new Map(
-      marks.map((m) => [m.id, fresh.has(m.id) ? { mark: m.mark, rows: fresh.get(m.id)! } : had?.groups.get(m.id)] as const).filter(([, v]) => v),
-    ) as Map<string, { mark: string; rows: object[] }>;
-  parts.set(name, { mark: whole!.mark, asked, groups: now });
+    now = new Map(marks.map(([id, mark]) => [id, fresh.has(id) ? { mark, rows: fresh.get(id)! } : had?.groups.get(id)] as const).filter(([, v]) => v)) as Map<
+      string,
+      { mark: string; rows: object[] }
+    >;
+  parts.set(name, { mark: r!.mark, groups: now });
   return all(now);
 }
+/** Below this, a row is hardly longer than its code, or the list is too short to matter. */
+const CODED = { rows: 20, bytes: 30 };
 /**
- * For large lists that rarely change. A remote server first sends a fingerprint of the exact result, and the rows only if it differs from the copy held here.
- * Hosted plans limit transfer. A local database has no such limit, so it is read directly.
+ * For large lists that rarely change. A remote server first compares a fingerprint of the exact result with the copy held here. If they differ it sends one
+ * short code for each row, in order, and then only the rows whose code is not known here. Hosted plans limit transfer. A local database has no such limit,
+ * so it is read directly.
  */
 export async function cached<T extends readonly object[]>(
   sql: Q,
@@ -143,12 +149,44 @@ export async function cached<T extends readonly object[]>(
   always = false,
 ): Promise<T> {
   if (!always && !remote) return (await query()) as unknown as T;
-  const [r] = await sql<{ mark: string }[]>`select count(*) || ':' || md5(coalesce(string_agg(cached_row::text, '|'), '')) mark from (${query()}) cached_row`,
-    hit = kept.get(name);
-  if (hit?.mark === r!.mark) return hit.rows as T;
-  const rows = (await query()) as unknown as T;
-  kept.delete(name);
-  kept.set(name, { mark: r!.mark, rows });
-  if (kept.size > 200) kept.delete(kept.keys().next().value!);
-  return rows;
+  const hit = kept.get(name),
+    [r] = await sql<
+      { mark: string; coded: boolean; codes: string | null }[]
+    >`select mark, coded, case when coded and ${!!hit?.codes}::boolean and mark is distinct from ${hit?.mark ?? null}::text then codes end codes from (
+      select count(*) || ':' || md5(coalesce(string_agg(line, '|'), '')) mark, count(*) >= ${CODED.rows}::int and sum(length(line)) >= count(*) * ${CODED.bytes}::int coded, string_agg(left(md5(line), 12), '') codes
+      from (select cached_row::text line from (${query()}) cached_row) l) x`;
+  if (hit?.mark === r!.mark) return hit.rows as unknown as T;
+  const keep = (rows: object[], codes: string[] | null) => {
+      kept.delete(name);
+      kept.set(name, { mark: r!.mark, rows, codes });
+      if (kept.size > 200) kept.delete(kept.keys().next().value!);
+      return rows as unknown as T;
+    },
+    /** Rows with their codes, all of them or only those asked for. */
+    read = async (only?: string[]) =>
+      (
+        (await sql`select left(md5(cached_row::text), 12) cached_code, cached_row.* from (${query()}) cached_row ${only ? sql`where left(md5(cached_row::text), 12) = any(${only})` : sql``}`) as unknown as {
+          cached_code: string;
+        }[]
+      ).map(({ cached_code, ...row }) => [cached_code, row] as const);
+  if (!r!.coded) return keep([...((await query()) as unknown as object[])], null);
+  const codes = r!.codes?.match(/.{12}/g);
+  if (codes && hit?.codes) {
+    const known = new Map(hit.codes.map((c, i) => [c, hit.rows[i]!])),
+      unknown = [...new Set(codes.filter((c) => !known.has(c)))];
+    if (unknown.length <= codes.length / 2) {
+      if (unknown.length) for (const [c, row] of await read(unknown)) known.set(c, row);
+      // A row that changed in between is no longer there under its code. The whole list is then read as usual.
+      if (codes.every((c) => known.has(c)))
+        return keep(
+          codes.map((c) => known.get(c)!),
+          codes,
+        );
+    }
+  }
+  const all = await read();
+  return keep(
+    all.map(([, row]) => row),
+    all.map(([c]) => c),
+  );
 }
