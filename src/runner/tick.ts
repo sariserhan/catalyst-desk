@@ -673,12 +673,12 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
     if (!o.force && !shadow && nothingNew(before, { ...news, phase, at, watching: marketWatch(at) })) return { ran, quiet: true, evaluated: 0 };
     // Forgotten until the round is finished, so one that fails or runs out of time is repeated.
     rounds.delete(sql);
-    const { evaluated } = await runCycle(sql, at, cfg, {
+    const { evaluated, more } = await runCycle(sql, at, cfg, {
       since: before && last && before.at < last ? before.at : (last ?? new Date(+o.now - 60_000)),
       shadow,
       deadline: o.deadline,
     });
-    if (Date.now() < o.deadline) rounds.set(sql, { mark: news.mark, phase, at });
+    if (!more && Date.now() < o.deadline) rounds.set(sql, { mark: news.mark, phase, at });
     return { ran, evaluated: evaluated.length };
   } finally {
     await recordTransfer(sql, o.now).catch(() => {});

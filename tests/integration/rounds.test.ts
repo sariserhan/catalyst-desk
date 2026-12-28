@@ -101,3 +101,34 @@ it("judges a stock again once its late daily bar is in, and leaves one without i
   await run(590);
   expect(await row()).toEqual(good);
 });
+it("judges an older story again when the daily check of its stock changes, once, and starts no trade from it", async () => {
+  // Behind 160 newer stories of another company, so it is not among those judged every round.
+  await w.sql`insert into desk.events (issuer_id, family, subject_key, title, relation, stage, direction, first_public_at, first_detected_at, last_material_at)
+    select (select issuer_id from desk.instruments where symbol = 'SPY'), 'other', 'filler:' || i, 'filler ' || i, 'direct', 'unverified', 'unknown', ${later(0)}, ${later(0)}, ${later(600)} from generate_series(1, 160) i`;
+  const all = async () =>
+      w.sql<
+        { state: string; eligible: boolean; reasons: string[] }[]
+      >`select state, (features->>'eligible')::boolean eligible, features->'eligibilityReasons' reasons from desk.decisions where event_id = ${w.event} order by decided_at desc, id desc`,
+    say = (ok: boolean, reasons: string[]) =>
+      w.sql`update desk.eligibility set eligible = ${ok}, reasons = ${reasons} where as_of = '2026-09-15' and instrument_id = (select id from desk.instruments where symbol = 'NWS')`;
+  await run(700);
+  const n = (await all()).length,
+    trades = (await w.sql`select 1 from desk.positions`).length;
+  let t = 730;
+  for (const [ok, reasons] of [
+    [false, ["dollar volume below minimum"]],
+    // Only the wording changes. The old reason must not stay on the page.
+    [false, ["previous close below minimum"]],
+    [true, []],
+  ] as [boolean, string[]][]) {
+    await say(ok, reasons);
+    await run(t);
+    const got = await all();
+    expect(got[0]).toMatchObject({ eligible: ok, reasons });
+    await run(t + 1, { force: true });
+    expect(await all()).toHaveLength(got.length);
+    t += 30;
+  }
+  expect(await all()).toHaveLength(n + 3);
+  expect(await w.sql`select 1 from desk.positions`).toHaveLength(trades);
+});

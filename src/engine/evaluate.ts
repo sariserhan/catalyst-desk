@@ -129,8 +129,8 @@ interface Loaded {
   baselines: Map<string, Baseline>;
 }
 /** Everything stored about these events in a few questions, whatever their number. A hosted database resends each answer only when it changed. */
-async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: string): Promise<Loaded> {
-  const name = (k: string) => `evaluate:${k}:${ids.length > 1 ? "all" : "one"}`;
+async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: string, list: string): Promise<Loaded> {
+  const name = (k: string) => `evaluate:${k}:${list}`;
   const events = await cached<EventInstrument[]>(
       sql,
       name("events"),
@@ -184,20 +184,28 @@ export async function evaluateEvents(
   eventIds: (string | number)[],
   s: Snapshot,
   cfg: { id: string; params: Params },
-  o: { account?: string; deadline?: number } = {},
+  /** `renew` records a decision even where the usual rules would keep the last one. */
+  o: { account?: string; deadline?: number; renew?: boolean } = {},
 ): Promise<Evaluated[]> {
   const ids = [...new Set(eventIds.map(String))],
     out: Evaluated[] = [];
   if (!ids.length) return out;
-  const known = await load(sql, ids, s, cfg.params, o.account ?? "owner");
+  const known = await load(sql, ids, s, cfg.params, o.account ?? "owner", o.renew ? "renewed" : ids.length > 1 ? "all" : "one");
   for (const id of ids) {
     if (o.deadline && Date.now() > o.deadline) break;
-    const r = await evaluateOne(sql, id, s, cfg, known);
+    const r = await evaluateOne(sql, id, s, cfg, known, o.renew);
     if (r) out.push(r);
   }
   return out;
 }
-async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: string; params: Params }, known: Loaded): Promise<Evaluated | null> {
+async function evaluateOne(
+  sql: Db,
+  eventId: string,
+  s: Snapshot,
+  cfg: { id: string; params: Params },
+  known: Loaded,
+  renew = false,
+): Promise<Evaluated | null> {
   const e = known.events.get(eventId);
   const m = e && s.items.get(e.instrument_id);
   if (!e || !m) return null;
@@ -251,6 +259,7 @@ async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: str
     };
   const prev = known.previous.get(eventId);
   if (
+    !renew &&
     prev &&
     prev.input_hash === shape &&
     +s.now - +prev.decided_at < (d.state === "paper_candidate" ? 15 : 60) * 60_000 &&
@@ -258,9 +267,9 @@ async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: str
   )
     return { ...result, decisionId: prev.id };
   // A stale quote or a wider spread changes nothing about an event that is blocked anyway, so it is not worth a new record every minute.
-  if (prev && lasting && prev.lasting === lasting && +s.now - +prev.decided_at < BLOCKED_EVERY_MS && etDate(prev.decided_at) === etDate(s.now))
+  if (!renew && prev && lasting && prev.lasting === lasting && +s.now - +prev.decided_at < BLOCKED_EVERY_MS && etDate(prev.decided_at) === etDate(s.now))
     return { ...result, decisionId: prev.id };
-  if (prev && prev.input_hash === shape && s.state.phase !== "open") return { ...result, decisionId: prev.id };
+  if (!renew && prev && prev.input_hash === shape && s.state.phase !== "open") return { ...result, decisionId: prev.id };
   const json = (x: unknown) => sql.json(JSON.parse(JSON.stringify(x)));
   const [made] = await sql<
     { id: string }[]
