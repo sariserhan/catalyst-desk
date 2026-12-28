@@ -363,6 +363,11 @@ export function view(s: Snapshot, m: InstrumentMarket, o: { baseline: number | n
     observationOnly: false,
   };
 }
+const LATE = "latest session missing";
+/**
+ * Judges each stock once its own bar for the last session is in. A day's bars can arrive in pieces over an hour, so a stock whose bar is still on its way is
+ * left unjudged, which also blocks it. One that was judged without its bar is judged again when the bar arrives.
+ */
 export async function refreshEligibility(sql: Db, now: Date, p: Params, configId: string): Promise<number> {
   const sessions = await loadSessions(sql, now),
     done = sessions.filter((s) => s.closeAt <= now),
@@ -384,7 +389,8 @@ export async function refreshEligibility(sql: Db, now: Date, p: Params, configId
     from desk.instruments i join desk.issuers s on s.id = i.issuer_id
     left join lateral (select feed, jsonb_agg(jsonb_build_array(session_date, open, high, low, close, volume) order by session_date) bars from desk.daily_bars where instrument_id = i.id and session_date between ${done.at(-p.minSessions)?.date ?? last} and ${last} and available_at <= ${now} and not imported and adjustment = 'split' group by feed order by max(session_date) desc limit 1) b on true
     where i.valid_to is null and not i.is_benchmark and b.bars is not null
-      and not exists (select 1 from desk.eligibility g where g.instrument_id = i.id and g.as_of = ${last})`;
+      and exists (select 1 from desk.daily_bars d where d.instrument_id = i.id and d.session_date = ${last} and d.available_at <= ${now} and not d.imported and d.adjustment = 'split')
+      and not exists (select 1 from desk.eligibility g where g.instrument_id = i.id and g.as_of = ${last} and not ${LATE} = any(g.reasons))`;
   const fixed = await onNewBasis(
     sql,
     now,
@@ -408,7 +414,7 @@ export async function refreshEligibility(sql: Db, now: Date, p: Params, configId
       );
     if (bars.at(-1)?.date !== last) {
       e.eligible = false;
-      e.reasons.push("latest session missing");
+      e.reasons.push(LATE);
     }
     return {
       as_of: last,
@@ -421,6 +427,16 @@ export async function refreshEligibility(sql: Db, now: Date, p: Params, configId
       config_id: configId,
     };
   });
-  for (let i = 0; i < out.length; i += 2000) await sql`insert into desk.eligibility ${sql(out.slice(i, i + 2000))} on conflict do nothing`;
+  for (let i = 0; i < out.length; i += 2000)
+    await sql`insert into desk.eligibility ${sql(out.slice(i, i + 2000))} on conflict (as_of, instrument_id) do update set eligible = excluded.eligible, reasons = excluded.reasons, prior_close = excluded.prior_close,
+      median_dollar_volume = excluded.median_dollar_volume, range_fraction = excluded.range_fraction, config_id = excluded.config_id where ${LATE} = any(eligibility.reasons)`;
   return out.length;
+}
+/** True when a stock has its bar for that session and no judgement that used it. */
+export async function awaitsEligibility(sql: Q, session: string, now: Date): Promise<boolean> {
+  const [r] =
+    await sql`select 1 from desk.daily_bars b where b.session_date = ${session} and not b.imported and b.adjustment = 'split' and b.available_at <= ${now}
+    and not exists (select 1 from desk.eligibility e where e.as_of = ${session} and e.instrument_id = b.instrument_id and not ${LATE} = any(e.reasons))
+    and not exists (select 1 from desk.instruments i where i.id = b.instrument_id and (i.is_benchmark or i.valid_to is not null)) limit 1`;
+  return !!r;
 }

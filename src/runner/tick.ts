@@ -9,7 +9,7 @@ import { applyBatch, ensureSessions } from "@/engine/apply";
 import { arrivals, dueShadow, nothingNew, runCycle, type Round } from "@/engine/cycle";
 import { currentConfig } from "@/engine/evaluate";
 import { alert } from "@/engine/journal";
-import { loadSessions, refreshEligibility } from "@/engine/market";
+import { awaitsEligibility, loadSessions, refreshEligibility } from "@/engine/market";
 import { loadAliases, recheckMatches } from "@/engine/ingest";
 import { ensureAccounts } from "@/engine/shadow";
 import { liveSymbols } from "@/engine/watchlist";
@@ -662,10 +662,7 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
     }
     const sessions = await loadSessions(sql, o.now),
       done = sessions.filter((s) => s.closeAt <= o.now).at(-1)?.date;
-    const [gap] = done
-      ? await sql`select 1 from desk.daily_bars b where b.session_date = ${done} and not b.imported and not exists (select 1 from desk.eligibility e where e.as_of = ${done} and e.instrument_id = b.instrument_id) and not exists (select 1 from desk.instruments i where i.id = b.instrument_id and (i.is_benchmark or i.valid_to is not null)) limit 1`
-      : [];
-    if (gap) await refreshEligibility(sql, o.now, cfg.params, cfg.id);
+    if (done && (await awaitsEligibility(sql, done, o.now))) await refreshEligibility(sql, o.now, cfg.params, cfg.id);
     const [mark] = await sql<{ at: Date }[]>`select max(at) at from desk.equity_marks`,
       shadow = dueShadow(mark?.at ?? null, o.now),
       now = marketState(at, sessions),

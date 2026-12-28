@@ -80,3 +80,24 @@ it("waits longer outside market hours, but not across a change of session", () =
   expect(nothingNew(last, now(1, { mark: "b" }))).toBe(false);
   expect(nothingNew(last, now(1, { waiting: true }))).toBe(false);
 });
+it("judges a stock again once its late daily bar is in, and leaves one without its bar unjudged", async () => {
+  const last = "2026-09-15",
+    row = async () => (await w.sql<{ eligible: boolean; reasons: string[] }[]>`select eligible, reasons from desk.eligibility where as_of = ${last}`)[0],
+    good = await row();
+  expect(good).toMatchObject({ eligible: true, reasons: [] });
+  // The day's bars came in pieces, and this one was judged before its own.
+  await w.sql`update desk.eligibility set eligible = false, reasons = '{"59 of 60 sessions available","latest session missing"}' where as_of = ${last}`;
+  await run(500);
+  expect(await row()).toEqual(good);
+  // Any other verdict stands.
+  await w.sql`update desk.eligibility set eligible = false, reasons = '{"dollar volume below minimum"}' where as_of = ${last}`;
+  await run(530);
+  expect(await row()).toMatchObject({ eligible: false, reasons: ["dollar volume below minimum"] });
+  await w.sql`delete from desk.eligibility where as_of = ${last}`;
+  await w.sql`update desk.daily_bars set imported = true where session_date = ${last}`;
+  await run(560);
+  expect(await row()).toBeUndefined();
+  await w.sql`update desk.daily_bars set imported = false where session_date = ${last}`;
+  await run(590);
+  expect(await row()).toEqual(good);
+});
