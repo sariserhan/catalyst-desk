@@ -1,0 +1,82 @@
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { nothingNew } from "@/engine/cycle";
+import { tick } from "@/runner/tick";
+import { envSchema } from "@/server/env";
+import { later, scene } from "./scene";
+let w: Awaited<ReturnType<typeof scene>>;
+beforeAll(async () => {
+  w = await scene();
+  // The server's change counters for the price tables can lag. Every connection is asked to report now, so a late one does not look like news.
+  const counted = async () =>
+    (
+      await w.sql<
+        { ok: boolean }[]
+      >`select bool_and(n_tup_ins >= case relname when 'daily_bars' then (select count(*) from desk.daily_bars) else (select count(*) from desk.intraday_bars) end) ok
+      from pg_stat_user_tables where schemaname = 'desk' and relname in ('daily_bars','intraday_bars')`
+    )[0]!.ok;
+  for (let i = 0; i < 20 && !(await counted()); i++)
+    await Promise.all(Array.from({ length: 12 }, () => w.sql`select pg_stat_force_next_flush(), pg_sleep(0.05)`));
+  expect(await counted()).toBe(true);
+}, 30_000);
+afterAll(() => w.drop());
+const env = envSchema.parse({ APP_MODE: "research", ENABLE_COLLECTION: "false" }),
+  run = (s: number, o = {}) => tick(w.sql, { now: later(s), deadline: Date.now() + 30_000, env, ...o }),
+  quiet = async (s: number, o = {}) => (await run(s, o)).quiet ?? false;
+/** Rounds repeat until their own writes have settled, then stay quiet. */
+const settle = async (s: number) => {
+  for (let i = 0; i < 4; i++) if (await quiet(s + i)) return s + i;
+  throw new Error("never quiet");
+};
+it("skips a round when nothing changed, and never for longer than the limit", async () => {
+  expect(await quiet(0)).toBe(false);
+  await settle(1);
+  expect(await quiet(30)).toBe(true);
+  expect(await quiet(31, { force: true })).toBe(false);
+  expect(await quiet(60)).toBe(true);
+  expect(await quiet(31 + 125)).toBe(false);
+});
+it("runs a round at once for each kind of change, from any program", async () => {
+  let t = await settle(160);
+  const one = (await w.sql<{ id: string }[]>`select id from desk.instruments where symbol = 'NWS'`)[0]!.id;
+  const changes: [string, () => Promise<unknown>][] = [
+    ["a price", () => w.quote("NWS", 49.98, 50, later(t))],
+    ["a story", () => w.sql`update desk.events set title = title || '.' where id = ${w.event}`],
+    ["a claim", () => w.sql`update desk.claims set stage = stage where event_id = ${w.event}`],
+    [
+      "a trading halt",
+      () => w.sql`insert into desk.halts (symbol, instrument_id, code, halted_at, observed_at) values ('NWS', ${one}, 'T1', ${later(t)}, ${later(t)})`,
+    ],
+    ["the end of a halt", () => w.sql`update desk.halts set resume_at = ${later(t)}`],
+    ["a removed halt", () => w.sql`delete from desk.halts`],
+    [
+      "a price alert",
+      () =>
+        w.sql`insert into desk.watchlist (instrument_id, bucket, reason, priority, alert_move, added_at) values (${one}, 'pinned', 'x', 1, 0.05, ${later(t)}) on conflict (instrument_id) do update set alert_move = 0.05`,
+    ],
+    ["a new sector", () => w.sql`update desk.issuers set sector = 'Energy' where name = 'Northwind Systems'`],
+  ];
+  for (const [what, change] of changes) {
+    await change();
+    expect([what, await quiet(++t)]).toEqual([what, false]);
+    t = await settle(t + 1);
+  }
+});
+it("never skips while a simulated order waits", async () => {
+  const [p] = await w.sql<{ id: string }[]>`insert into desk.positions (account_id, instrument_id, kind, status, plan, thesis, shares, created_at, config_id)
+    select 'owner', id, 'paper', 'pending', '{}', 'x', 1, ${later(0)}, ${w.cfg.id} from desk.instruments where symbol = 'NWS' returning id`;
+  for (let i = 0; i < 4; i++) expect(await quiet(400 + i)).toBe(false);
+  await w.sql`delete from desk.positions where id = ${p!.id}`;
+  await settle(410);
+});
+it("waits longer outside market hours, but not across a change of session", () => {
+  const at = later(0),
+    last = { mark: "a", phase: "closed", at },
+    now = (min: number, o = {}) => ({ mark: "a", waiting: false, phase: "closed", watching: false, at: new Date(+at + min * 60_000), ...o });
+  expect(nothingNew(undefined, now(1))).toBe(false);
+  expect(nothingNew(last, now(14))).toBe(true);
+  expect(nothingNew(last, now(15))).toBe(false);
+  expect(nothingNew(last, now(3, { watching: true }))).toBe(false);
+  expect(nothingNew(last, now(1, { phase: "open" }))).toBe(false);
+  expect(nothingNew(last, now(1, { mark: "b" }))).toBe(false);
+  expect(nothingNew(last, now(1, { waiting: true }))).toBe(false);
+});

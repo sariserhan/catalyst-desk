@@ -121,7 +121,8 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
   for (const rows of chunk(quotes)) await sql`insert into desk.quotes ${sql(rows)} on conflict do nothing`;
   if (b.halts?.length)
     await sql`insert into desk.halts ${sql(b.halts.map((h) => ({ symbol: h.symbol, instrument_id: ids.get(h.symbol) ?? null, code: h.code, halted_at: h.haltedAt, resume_at: h.resumeAt, observed_at: now })))}
-    on conflict (symbol, halted_at) do update set resume_at = excluded.resume_at, code = excluded.code`;
+    on conflict (symbol, halted_at) do update set resume_at = excluded.resume_at, code = excluded.code
+      where (halts.resume_at, halts.code) is distinct from (excluded.resume_at, excluded.code)`;
   if (b.attention?.length)
     for (const a of b.attention)
       if (ids.has(a.symbol))

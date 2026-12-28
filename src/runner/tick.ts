@@ -6,7 +6,7 @@ import { subjectsOf } from "@/domain/identity";
 import { gatherResults, weekOf, type Result } from "@/domain/results";
 import { addDays, etDate, etInstant, marketState, sessionFor, settledSession } from "@/domain/time";
 import { applyBatch, ensureSessions } from "@/engine/apply";
-import { dueShadow, runCycle } from "@/engine/cycle";
+import { arrivals, dueShadow, nothingNew, runCycle, type Round } from "@/engine/cycle";
 import { currentConfig } from "@/engine/evaluate";
 import { alert } from "@/engine/journal";
 import { loadSessions, refreshEligibility } from "@/engine/market";
@@ -45,6 +45,7 @@ import { rank } from "@/domain/talk";
 import { shown } from "@/server/market";
 import { talk } from "@/server/talk";
 import type { Env } from "@/server/env";
+import { marketWatch } from "@/server/local-model";
 import { acquire, release } from "./lease";
 import { lookupsLeft, reserve, scansRemaining, settle } from "./quota";
 
@@ -63,8 +64,12 @@ export interface TickOptions {
 export interface TickResult {
   ran: Record<string, string>;
   skipped?: string;
+  /** Nothing new had arrived since the last full round, so stored data was not read again. */
+  quiet?: boolean;
   evaluated: number;
 }
+/** The last full round of this process, for each database it uses. */
+const rounds = new WeakMap<Db, Round>();
 
 export async function registerSources(sql: Db) {
   const rows = [
@@ -662,11 +667,21 @@ export async function tick(sql: Db, o: TickOptions): Promise<TickResult> {
       : [];
     if (gap) await refreshEligibility(sql, o.now, cfg.params, cfg.id);
     const [mark] = await sql<{ at: Date }[]>`select max(at) at from desk.equity_marks`,
-      { evaluated } = await runCycle(sql, at, cfg, {
-        since: last ?? new Date(+o.now - 60_000),
-        shadow: dueShadow(mark?.at ?? null, o.now),
-        deadline: o.deadline,
-      });
+      shadow = dueShadow(mark?.at ?? null, o.now),
+      now = marketState(at, sessions),
+      phase = `${now.phase}|${now.session?.date ?? ""}|${done ?? ""}`,
+      // Read before the round, so whatever arrives while it runs is seen next time.
+      news = await arrivals(sql),
+      before = rounds.get(sql);
+    if (!o.force && !shadow && nothingNew(before, { ...news, phase, at, watching: marketWatch(at) })) return { ran, quiet: true, evaluated: 0 };
+    // Forgotten until the round is finished, so one that fails or runs out of time is repeated.
+    rounds.delete(sql);
+    const { evaluated } = await runCycle(sql, at, cfg, {
+      since: before && last && before.at < last ? before.at : (last ?? new Date(+o.now - 60_000)),
+      shadow,
+      deadline: o.deadline,
+    });
+    if (Date.now() < o.deadline) rounds.set(sql, { mark: news.mark, phase, at });
     return { ran, evaluated: evaluated.length };
   } finally {
     await recordTransfer(sql, o.now).catch(() => {});

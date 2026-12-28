@@ -139,3 +139,56 @@ export async function runCycle(
   return { snapshot: s, evaluated };
 }
 export const dueShadow = (last: Date | null, now: Date) => !last || minutes(last, now) >= 15 || Math.floor(+now / 900_000) !== Math.floor(+last / 900_000);
+
+/** What a full round depends on. */
+export interface Arrivals {
+  mark: string;
+  /** A simulated order is waiting to fill or to close, so every quote and every second counts. */
+  waiting: boolean;
+}
+/**
+ * One short line that differs after any stored change a round could act on, whoever made it. Every write gives a row a new `xmin`, so the count and the sum
+ * change with each insert, update and delete. The two large price tables use the server's own change counters, which can lag by some seconds.
+ */
+export async function arrivals(sql: Db): Promise<Arrivals> {
+  const tables = [
+      "events",
+      "claims",
+      "evidence",
+      "quotes",
+      "halts",
+      "corporate_actions",
+      "calendar_events",
+      "eligibility",
+      "positions",
+      "orders",
+      "accounts",
+      "relationships",
+      "instruments",
+      "configs",
+    ],
+    of = (t: string) => sql`(select count(*) || ':' || coalesce(sum(xmin::text::bigint), 0) from ${sql(`desk.${t}`)})`;
+  const [r] = await sql<{ mark: string; waiting: boolean }[]>`select md5(concat_ws('|', ${tables.map((t, i) => (i ? sql`, ${of(t)}` : of(t)))},
+      (select sum(hashtext(concat_ws('|', id, sector, industry, status, kind))) from desk.issuers),
+      (select string_agg(instrument_id || '=' || alert_move, ',' order by instrument_id) from desk.watchlist where alert_move is not null),
+      (select count(*) from desk.documents where deleted_at is not null),
+      (select count(*) from desk.document_issuers where status = 'rejected'),
+      (select string_agg(relname || (n_tup_ins + n_tup_upd + n_tup_del), ',' order by relname) from pg_stat_user_tables where schemaname = 'desk' and relname in ('daily_bars','intraday_bars'))
+    )) mark, exists (select 1 from desk.positions where status in ('pending','exit_pending')) waiting`;
+  return { mark: r!.mark, waiting: r!.waiting };
+}
+export interface Round {
+  mark: string;
+  phase: string;
+  at: Date;
+}
+/** The clock alone also matters: prices go stale, sessions open and close, rumors lapse. So a quiet stretch never lasts longer than this. */
+const QUIET_MS = 2 * 60_000,
+  QUIET_CLOSED_MS = 15 * 60_000;
+export const nothingNew = (last: Round | undefined, now: Arrivals & { phase: string; at: Date; watching: boolean }) =>
+  !!last &&
+  !now.waiting &&
+  last.mark === now.mark &&
+  last.phase === now.phase &&
+  now.at >= last.at &&
+  +now.at - +last.at < (now.watching ? QUIET_MS : QUIET_CLOSED_MS);
