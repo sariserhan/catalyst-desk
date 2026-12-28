@@ -112,7 +112,8 @@ export async function runJetstream(sql: Db, signal: AbortSignal, log: (m: string
       const d = relevant(p, aliases, chosen);
       if (d && buffer.length < 500) buffer.push(d);
     };
-    let flushes = 0;
+    let flushes = 0,
+      noted = 0;
     const flush = async () => {
       const batch = buffer;
       buffer = [];
@@ -123,6 +124,8 @@ export async function runJetstream(sql: Db, signal: AbortSignal, log: (m: string
       });
     };
     const store = async (batch: typeof buffer) => {
+      // With nothing to store, the position is saved every half minute instead of every few seconds.
+      if (!batch.length && Date.now() - noted < 30_000) return;
       const at = seq;
       const deletes = batch.filter((d) => d.deleted),
         keep = deletes.length
@@ -134,16 +137,12 @@ export async function runJetstream(sql: Db, signal: AbortSignal, log: (m: string
               ).map((r) => r.external_id),
             )
           : new Set<string>();
-      await ingestDocuments(
-        sql,
-        "bluesky",
-        batch.filter((d) => !d.deleted || keep.has(d.externalId)),
-        new Date(),
-        aliases,
-      );
+      const kept = batch.filter((d) => !d.deleted || keep.has(d.externalId));
+      if (kept.length) await ingestDocuments(sql, "bluesky", kept, new Date(), aliases);
+      noted = Date.now();
       if (at)
         await sql`update desk.connectors set last_attempt = now(), last_success = now(), last_observation = now(), failures = 0, error_kind = null, error = null, cursor = ${sql.json({ seq: at, at: new Date().toISOString() })} where id = 'jetstream'`;
-      if (flushes++ % 12 === 0) chosen = await accounts(sql);
+      if (flushes++ % 3 === 0) chosen = await accounts(sql);
       if (Date.now() - loaded > 3600_000) {
         aliases = await loadAliases(sql);
         loaded = Date.now();

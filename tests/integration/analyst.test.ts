@@ -142,6 +142,25 @@ it("keeps attributed wording, and drops it when the evidence or the post goes aw
   );
   expect(await s.sql`select 1 from desk.analyses where event_id = ${rumor}`).toHaveLength(0);
 });
+it("does not read the same evidence again until it changes or ten minutes pass", async () => {
+  while (await analyzeNext(s.sql, env(), () => T));
+  const idle = { mark: "", until: 0 },
+    look = (seconds: number) => analyzeNext(s.sql, env(), () => new Date(+T + seconds * 1000), undefined, idle);
+  expect(await look(0)).toBeNull();
+  const { mark, until } = idle;
+  expect(until).toBe(+T + 600_000);
+  expect(await look(60)).toBeNull();
+  expect(idle).toEqual({ mark, until });
+  // A new decision about one of the events is looked at right away, and so is everything once the time is up.
+  await s.sql`insert into desk.decisions (event_id, instrument_id, decided_at, state, catalyst_score, catalyst_coverage, opportunity_score, opportunity_coverage, components, features, inputs, blockers, plan, config_id, formula_version, input_hash)
+    select event_id, instrument_id, ${T}, state, catalyst_score, catalyst_coverage, opportunity_score, opportunity_coverage, components, features, inputs, blockers, plan, config_id, formula_version, 'again' from desk.decisions where event_id = ${rumor} order by id desc limit 1`;
+  await look(90);
+  expect(idle.mark).not.toBe(mark);
+  const again = idle.until;
+  while (await look(90));
+  await look(800);
+  expect(idle.until).toBeGreaterThan(again);
+});
 it("a corrected record replaces the old text and asks for a new note, and an original outranks posts", async () => {
   await evaluateEvent(s.sql, s.event, await snapshot(s.sql, T, DEFAULTS), s.cfg);
   const before = (await brief(s.sql, s.event, T))!,

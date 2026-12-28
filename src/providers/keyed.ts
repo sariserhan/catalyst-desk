@@ -340,7 +340,7 @@ const secAdapter: Adapter = {
       bytes,
       records: docs.length + facts.length,
       notes,
-      cursor: { seen: [...seen].slice(-2000), facts: [...read] },
+      cursor: { seen: [...seen].slice(-500), facts: [...read] },
     };
   },
 };

@@ -40,12 +40,15 @@ export interface Stock {
   foreign: boolean;
   /** Newest first, with stories that have run out last. */
   events: string[];
+  /** What the app says about the first of them, and how solid its news is. */
+  state: string | null;
+  stage: string | null;
 }
 /** Every stock with a story that was looked into. Entries replaced by a corrected one are left out. */
 export async function stocks(): Promise<Stock[]> {
   const sql = await ready(),
     now = await appNow(sql);
-  return cached<Stock[]>(
+  const list = cached<Omit<Stock, "state" | "stage">[]>(
     sql,
     "stocks",
     () => sql`select i.symbol, s.name, i.security_type = 'adr' "foreign", array_agg(e.id::text order by e.stage = 'expired', e.last_material_at desc, e.id desc) events
@@ -53,6 +56,16 @@ export async function stocks(): Promise<Stock[]> {
       join desk.instruments i on i.id = d.instrument_id join desk.issuers s on s.id = e.issuer_id
       where e.first_detected_at <= ${now} and e.stage <> 'superseded' group by i.id, i.symbol, s.name order by i.symbol, i.id`,
   );
+  // Read apart from the names, because these change through the day and the names do not.
+  const standing = cached<{ id: string; state: string; stage: string }[]>(
+    sql,
+    "stock-states",
+    () => sql`select distinct on (d.instrument_id) e.id::text, d.state, e.stage
+      from desk.events e join lateral (select instrument_id, state from desk.decisions where event_id = e.id and decided_at <= ${now} order by decided_at desc, id desc limit 1) d on true
+      where e.first_detected_at <= ${now} and e.stage <> 'superseded' order by d.instrument_id, e.stage = 'expired', e.last_material_at desc, e.id desc`,
+  );
+  const by = new Map((await standing).map((x) => [x.id, x]));
+  return (await list).map((s) => ({ ...s, state: by.get(s.events[0]!)?.state ?? null, stage: by.get(s.events[0]!)?.stage ?? null }));
 }
 const CARD = (
   sql: Db,

@@ -84,8 +84,14 @@ export async function stored(sql: Db, b: Brief, model: string): Promise<Stored |
 const RETRY_MS = 30 * 60_000,
   TRIES = 3,
   WARM_MS = 10 * 60_000;
+/** What was looked at last time, when nothing needed writing. */
+export interface Idle {
+  mark: string;
+  until: number;
+}
+const LOOK_AGAIN_MS = 10 * 60_000;
 /** What to write next: anything asked for in the app, then the held stock, then the best current ideas. */
-async function next(sql: Db, now: Date, model: string): Promise<{ b: Brief; job: string | null } | null> {
+async function next(sql: Db, now: Date, model: string, idle?: Idle): Promise<{ b: Brief; job: string | null } | null> {
   const asked = await sql<
     { id: string; event: string }[]
   >`select id::text, payload->>'eventId' event from desk.jobs where kind = 'analysis' and status = 'queued' and run_after <= ${now} order by id limit 5`;
@@ -94,22 +100,26 @@ async function next(sql: Db, now: Date, model: string): Promise<{ b: Brief; job:
     if (b) return { b, job: j.id };
     await sql`update desk.jobs set status = 'failed', last_error = 'nothing to read' where id = ${j.id}`;
   }
-  const events = await sql<{ id: string }[]>`
-    select e.id::text from desk.events e join lateral (select state, catalyst_score cs, opportunity_score os from desk.decisions where event_id = e.id and decided_at <= ${now} order by decided_at desc, id desc limit 1) d on true
+  const events = await sql<{ id: string; decision: string; claims: number }[]>`
+    select e.id::text, d.id::text decision, (select count(*)::int from desk.claims k where k.event_id = e.id) claims from desk.events e join lateral (select id, state, catalyst_score cs, opportunity_score os from desk.decisions where event_id = e.id and decided_at <= ${now} order by decided_at desc, id desc limit 1) d on true
     where e.stage not in ('superseded','expired') and e.last_material_at > ${new Date(+now - 5 * 86_400_000)} and e.last_material_at <= ${now}
     order by exists (select 1 from desk.positions p join desk.instruments i on i.id = p.instrument_id where p.account_id = 'owner' and p.status in ('pending','open','exit_pending') and i.issuer_id = e.issuer_id) desc,
       case d.state when 'paper_candidate' then 0 when 'watching' then 1 when 'extended' then 2 else 3 end, least(d.cs, d.os) desc, e.id limit 12`;
+  // The same decisions on the same evidence need no second look. A slow full look still catches withdrawn documents and failed attempts that are due.
+  const mark = JSON.stringify(events);
+  if (idle?.mark === mark && +now < idle.until) return null;
   for (const e of events) {
     const b = await brief(sql, e.id, now),
       s = b && (await stored(sql, b, model));
     if (b && (!s || (s.status === "failed" && s.attempts < TRIES && +now - +s.at > RETRY_MS))) return { b, job: null };
   }
+  if (idle) Object.assign(idle, { mark, until: +now + LOOK_AGAIN_MS });
   return null;
 }
 /** Writes at most one analysis. It reads evidence and decisions, and writes only to its own table and its own jobs. */
-export async function analyzeNext(sql: Db, e: Env, now: () => Date, stop?: AbortSignal): Promise<string | null> {
+export async function analyzeNext(sql: Db, e: Env, now: () => Date, stop?: AbortSignal, idle?: Idle): Promise<string | null> {
   const model = e.OLLAMA_MODEL!,
-    n = await next(sql, now(), model);
+    n = await next(sql, now(), model, idle);
   if (!n) return null;
   const t = Date.now(),
     r = await analyze(e, n.b.docs, n.b.state, stop);
@@ -121,6 +131,7 @@ export async function analyzeNext(sql: Db, e: Env, now: () => Date, stop?: Abort
 }
 /** Runs beside collection and never in front of it. A slow, busy or absent model delays only its own wording. */
 export async function runAnalyst(sql: Db, e: Env, stop: AbortSignal, log: (m: string) => void, now = () => new Date()) {
+  const idle: Idle = { mark: "", until: 0 };
   let said = "",
     used = 0;
   while (!stop.aborted) {
@@ -129,7 +140,7 @@ export async function runAnalyst(sql: Db, e: Env, stop: AbortSignal, log: (m: st
       const status = await modelStatus(e);
       if (status !== said) log(`local model: ${(said = status)}`);
       if (status === "off") return;
-      const done = status === "ready" ? await analyzeNext(sql, e, now, stop) : null;
+      const done = status === "ready" ? await analyzeNext(sql, e, now, stop, idle) : null;
       if (done) {
         log(done);
         used = Date.now();

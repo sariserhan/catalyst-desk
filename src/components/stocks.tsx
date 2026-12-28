@@ -3,6 +3,19 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 import type { Stock } from "@/server/queries";
+import { STAGE, STATE, type Tone } from "./format";
+import { StateTag } from "./ui";
+/** Shorter than the labels on the story page, to fit the narrow column. */
+const NEWS: Record<string, string> = { reported: "Reported", unverified: "Rumor", expired: "Old news" },
+  INK: Record<Tone, string> = { good: "text-good", open: "text-open", bad: "text-bad", plain: "text-soft" },
+  about = (s: Stock) =>
+    [
+      s.name,
+      s.state && STATE[s.state] ? `${STATE[s.state]!.label}: ${STATE[s.state]!.plain}` : "",
+      s.stage && STAGE[s.stage] ? `${STAGE[s.stage]!.label} news: ${STAGE[s.stage]!.plain}.` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 /** Every stock the app has looked into. Down the left edge on a wide screen, folded under the header on a narrow one. */
 export function Stocks({ list, folded = false }: { list: Stock[]; folded?: boolean }) {
   const path = usePathname(),
@@ -19,15 +32,22 @@ export function Stocks({ list, folded = false }: { list: Stock[]; folded?: boole
           <Link
             href={`/event/${s.events[0]}`}
             prefetch={false}
-            title={s.name}
+            title={about(s)}
             aria-current={s.events.some((e) => path === `/event/${e}`) ? "page" : undefined}
             onClick={(e) => e.currentTarget.closest("details")?.removeAttribute("open")}
             className="block rounded-md px-2 py-1.5 leading-5 hover:bg-raised aria-[current]:bg-good-wash"
           >
-            <span className="block text-sm font-semibold">
-              {s.symbol} {s.foreign && <span className="text-xs font-normal text-soft">Foreign</span>}
+            <span className="flex flex-wrap items-center justify-between gap-x-2">
+              <span className="text-sm font-semibold">
+                {s.symbol} {s.foreign && <span className="text-xs font-normal text-soft">Foreign</span>}
+              </span>
+              {s.state && <StateTag state={s.state} />}
             </span>
-            <span className="block truncate text-xs text-soft">{s.name}</span>
+            <span className="block truncate text-xs text-soft">
+              {s.stage && <span className={`font-medium ${INK[STAGE[s.stage]?.tone ?? "plain"]}`}>{NEWS[s.stage] ?? STAGE[s.stage]?.label ?? s.stage}</span>}
+              {s.stage && " · "}
+              {s.name}
+            </span>
           </Link>
         </li>
       ))}

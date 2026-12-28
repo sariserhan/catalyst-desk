@@ -10,6 +10,10 @@ test("every screen fits, passes accessibility checks and is captured", async ({ 
   const rail = page.getByRole("navigation", { name: "Stocks" }),
     wide = info.project.name !== "mobile";
   if (!wide) await page.locator("summary", { hasText: /^Stocks/ }).click();
+  // Each stock says what the app thinks of it and how solid its news is, without opening it.
+  await expect(rail.getByRole("link", { name: /^ZALD/ })).toContainText(
+    /(Paper candidate|Watching|Extended|Avoid|Data unavailable|No setup).*(Confirmed|Reported|Rumor|Denied|Disputed|Old news) · /,
+  );
   await rail.getByRole("link", { name: /^ZALD/ }).click();
   await expect(page).toHaveURL(/\/event\/\d+$/);
   if (wide) {
