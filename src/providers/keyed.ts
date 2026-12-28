@@ -26,12 +26,20 @@ export function parseCurrentFilings(body: string) {
  * the same format, which says nothing about the offering. R1.htm and the like are copies of such tables made by the SEC.
  */
 export function mainFile(form: string, all: string[]): { name: string | undefined; ownership: boolean } {
-  const names = all.filter((n) => !/filing-?fees|^R\d+\.html?$/i.test(n)),
-    xml = /^4(\/A)?$/.test(form) ? names.find((n) => /\.xml$/i.test(n)) : undefined;
+  const names = all.filter((n) => !/filing-?fees|ex[-_]?(?:fees?|107)\b|^R\d+\.html?$/i.test(n)),
+    xml = /^4(\/A)?$/.test(form) ? names.find((n) => /\.xml$/i.test(n)) : undefined,
+    pages = names.filter((n) => /\.html?$/i.test(n) && !/index/i.test(n));
   return {
-    name: xml ?? names.find((n) => /ex[-_]?99.*\.html?$/i.test(n)) ?? names.find((n) => /\.html?$/i.test(n) && !/index/i.test(n)),
+    name: xml ?? names.find((n) => /ex[-_]?99.*\.html?$/i.test(n)) ?? pages.find((n) => !/ex[-_]?\d/i.test(n)) ?? pages[0],
     ownership: !!xml,
   };
+}
+/** The start of a filing in plain words. A current report opens with a page of addresses and check boxes, so its text begins at the first item. */
+export function filingText(form: string, body: string): string {
+  if (!form.startsWith("8-K")) return plain(body, 1200);
+  const all = plain(body, 40_000),
+    at = all.search(/\bItem\s+\d\.\d\d\b/i);
+  return all.slice(Math.max(0, at), Math.max(0, at) + 1200);
 }
 /** Every transaction keeps its own code. Derivative rows and grants never become purchases. */
 export function parseOwnership(body: string) {
@@ -305,7 +313,7 @@ const secAdapter: Adapter = {
               ]
                 .join(". ")
                 .slice(0, 1200)
-            : plain(r.body, 1200),
+            : filingText(f.form, r.body),
           ...(own ? { hints: { insiderCode: own.purchase ? "P" : (own.transactions[0]?.code ?? "unknown") } } : {}),
         });
         seen.add(f.accession);

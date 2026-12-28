@@ -9,6 +9,7 @@ import {
   KEYED_ADAPTERS,
   parseBars,
   parseCompanyFacts,
+  filingText,
   mainFile,
   parseCurrentFilings,
   parseFinnhub,
@@ -526,5 +527,16 @@ it("reads Form 4 as data and every other filing as its own document, never its f
   expect(mainFile("424B5", ["x-index.html", "exfilingfees.htm", "exfilingfees_htm.xml", "form424b5.htm"])).toEqual({ name: "form424b5.htm", ownership: false });
   expect(mainFile("424B2", ["ea1_ex-filingfees.htm", "ea1_ex-filingfees_htm.xml", "ea1_424b2.htm"])).toEqual({ name: "ea1_424b2.htm", ownership: false });
   expect(mainFile("424B2", ["R1.htm", "ex-filingfees.htm", "b424b2.htm"])).toEqual({ name: "b424b2.htm", ownership: false });
+  expect(mainFile("S-1", ["dfnsex-fee.htm", "x_ex107.htm", "dfnsex10-61.htm", "dfns_s1.htm"])).toEqual({ name: "dfns_s1.htm", ownership: false });
+  expect(mainFile("S-1", ["a_ex1-1.htm"]).name).toBe("a_ex1-1.htm");
   expect(mainFile("8-K", ["body.htm", "ex99-1.htm"])).toEqual({ name: "ex99-1.htm", ownership: false });
+});
+
+it("starts a current report at its first item and leaves other filings as they are", () => {
+  const cover = `<p>UNITED STATES SECURITIES AND EXCHANGE COMMISSION ${"address ".repeat(300)}</p>`;
+  expect(filingText("8-K", `${cover}<p>Item&#160;5.02 Departure of Directors. The chief executive resigned.</p>`)).toBe(
+    "Item 5.02 Departure of Directors. The chief executive resigned.",
+  );
+  expect(filingText("8-K/A", "<p>No items at all</p>")).toBe("No items at all");
+  expect(filingText("10-Q", "<p>Intro. Item 1.01 Risk</p>")).toBe("Intro. Item 1.01 Risk");
 });

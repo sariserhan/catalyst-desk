@@ -160,6 +160,18 @@ export function dealTarget(title: string): string | null {
     name = (stop < 0 ? words : words.slice(0, stop)).join(" ").replace(/['’]s$/, "");
   return name.length >= 3 ? name : null;
 }
+/**
+ * The numbered items of a current report have fixed meanings set by the SEC, so they outrank the words around them.
+ * Bankruptcy, a debt called early, a write-down, a delisting notice and accounts that can no longer be relied on are always bad news.
+ */
+const BAD_ITEMS = new Set(["1.03", "2.04", "2.06", "3.01", "4.02"]),
+  /** Staff, bylaws, votes, nominations and attachments. Their wording ("appointed", "approved") says nothing good about the business. */
+  ROUTINE_ITEMS = new Set(["3.03", "5.02", "5.03", "5.05", "5.07", "5.08", "9.01"]);
+export function filingItems(text: string): "bad" | "routine" | null {
+  // Only a heading counts: a number followed by its title, not a mention inside a sentence.
+  const found = [...text.matchAll(/\bItem\s+(\d\.\d\d)\b\.?\s*(?=[A-Z])/g)].map((m) => m[1]!);
+  return found.some((x) => BAD_ITEMS.has(x)) ? "bad" : found.length && found.every((x) => ROUTINE_ITEMS.has(x)) ? "routine" : null;
+}
 export const familyOf = (text: string) => FAMILIES.find(([, re]) => re.test(text))?.[0] ?? "other";
 export function extract(title: string, body: string, ctx: ExtractContext): Extracted {
   const text = `${title}. ${body}`,
@@ -176,6 +188,11 @@ export function extract(title: string, body: string, ctx: ExtractContext): Extra
   // Only code P is an open-market purchase. Grants (A), exercises (M) and the rest are not a buying signal.
   if (family === "insider") direction = ctx.insiderCode === "P" ? "positive" : "unknown";
   if (family === "financing") direction = "negative";
+  const items = ctx.formType?.startsWith("8-K") ? filingItems(text) : null;
+  if (items === "bad") {
+    direction = "negative";
+    if (family === "other") family = "regulatory";
+  } else if (items === "routine" && direction !== "negative" && family !== "financing") direction = "unknown";
   if (denial) direction = "negative";
   if (ctx.known) ({ family, direction } = ctx.known);
   const stage: Stage = denial

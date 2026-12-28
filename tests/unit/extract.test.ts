@@ -98,3 +98,16 @@ describe("real headlines", () => {
     expect(subjectsOf("First Example Bank application approved", "", aliases, true).map((m) => m.status)).toEqual(["quarantined", "quarantined"]);
   });
 });
+it("reads the numbered items of a current report by their fixed meaning", () => {
+  const read = (text: string, formType = "8-K") => extract("8-K filed by Northwind", text, { tier: "primary", formType });
+  expect(read("Item 1.03 Bankruptcy or Receivership. The Company filed a petition and signed an agreement.").direction).toBe("negative");
+  expect(read("Item 3.01 Notice of Delisting or Failure to Satisfy a Continued Listing Rule.")).toMatchObject({ direction: "negative", family: "regulatory" });
+  expect(read("Item 4.02 Non-Reliance on Previously Issued Financial Statements.")).toMatchObject({ direction: "negative", family: "regulatory" });
+  // A new officer or a reverse split is no reason to buy, whatever verbs describe it.
+  expect(read("Item 5.02 Departure of Directors. The Board appointed Ann Lee, who signed an agreement.").direction).toBe("unknown");
+  expect(read("Item 5.03 Amendments to Articles. Stockholders approved a reverse stock split.").direction).toBe("unknown");
+  // Next to real news the usual reading stands, and so does anything outside a current report.
+  expect(read("Item 1.01 Entry into a Material Definitive Agreement. Awarded a contract. Item 9.01 Exhibits.").direction).toBe("positive");
+  expect(read("Item 8.01 Other Events. The contract was awarded, as described in Item 5.02 above.").direction).toBe("positive");
+  expect(read("Item 5.02 Departure. The Board approved it.", "10-Q").direction).toBe("positive");
+});
