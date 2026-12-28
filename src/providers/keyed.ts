@@ -23,10 +23,10 @@ export function parseCurrentFilings(body: string) {
 }
 /**
  * The file worth reading in a filing. Only Form 4 itself is read as data: prospectuses (424B) also begin with a 4 and can carry a table of fees in
- * the same format, which says nothing about the offering.
+ * the same format, which says nothing about the offering. R1.htm and the like are copies of such tables made by the SEC.
  */
 export function mainFile(form: string, all: string[]): { name: string | undefined; ownership: boolean } {
-  const names = all.filter((n) => !/filing-?fees/i.test(n)),
+  const names = all.filter((n) => !/filing-?fees|^R\d+\.html?$/i.test(n)),
     xml = /^4(\/A)?$/.test(form) ? names.find((n) => /\.xml$/i.test(n)) : undefined;
   return {
     name: xml ?? names.find((n) => /ex[-_]?99.*\.html?$/i.test(n)) ?? names.find((n) => /\.html?$/i.test(n) && !/index/i.test(n)),
