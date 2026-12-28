@@ -275,29 +275,51 @@ export async function snapshot(sql: Q, now: Date, p: Params, only?: string[]): P
     splits,
   };
 }
+export interface Baseline {
+  price: number;
+  label: string;
+  at: Date;
+}
 /** Last price observable before the release, or the preceding close outside regular hours. */
-export async function baselineFor(
+export async function baselineFor(sql: Q, s: Snapshot, instrumentId: string, publishedAt: Date | null): Promise<Baseline | null> {
+  return (await baselinesFor(sql, s, [{ key: "one", instrumentId, publishedAt }])).get("one") ?? null;
+}
+/** The same for many releases in one question. A hosted database resends the answer only when it changed. */
+export async function baselinesFor(
   sql: Q,
   s: Snapshot,
-  instrumentId: string,
-  publishedAt: Date | null,
-): Promise<{ price: number; label: string; at: Date } | null> {
-  if (!publishedAt || publishedAt > s.now) return null;
-  const st = marketState(publishedAt, s.sessions);
-  if (st.session) {
-    const [b] = await sql<
-      { close: string; end_at: Date; available_at: Date }[]
-    >`select close, end_at, available_at from desk.intraday_bars where instrument_id = ${instrumentId} and end_at <= ${publishedAt} and session_date = ${st.session.date} and available_at <= ${s.now} order by end_at desc limit 1`;
-    if (b)
-      return {
-        price: +b.close / splitFactor(s.splits, instrumentId, st.session.date, b.available_at, etDate(s.now)),
+  wants: { key: string; instrumentId: string; publishedAt: Date | null }[],
+): Promise<Map<string, Baseline>> {
+  const known = wants.flatMap((w) =>
+      w.publishedAt && w.publishedAt <= s.now ? [{ ...w, publishedAt: w.publishedAt, st: marketState(w.publishedAt, s.sessions) }] : [],
+    ),
+    inside = known.filter((w) => w.st.session).sort((a, b) => a.key.localeCompare(b.key)),
+    rows = inside.length
+      ? await cached<{ key: string; close: string; end_at: Date; available_at: Date }[]>(
+          sql,
+          `baselines:${wants.length > 1 ? "many" : "one"}`,
+          () => sql`select w.key, b.close, b.end_at, b.available_at
+          from unnest(${inside.map((w) => w.key)}::text[], ${inside.map((w) => w.instrumentId)}::text[], ${inside.map((w) => w.publishedAt.toISOString())}::text[], ${inside.map((w) => w.st.session!.date)}::text[]) w(key, id, at, day)
+          cross join lateral (select close, end_at, available_at from desk.intraday_bars where instrument_id = w.id and end_at <= w.at::timestamptz and session_date = w.day::date and available_at <= ${s.now} order by end_at desc limit 1) b order by w.key`,
+        )
+      : [],
+    bars = new Map(rows.map((r) => [r.key, r])),
+    out = new Map<string, Baseline>();
+  for (const w of known) {
+    const b = w.st.session && bars.get(w.key);
+    if (b) {
+      out.set(w.key, {
+        price: +b.close / splitFactor(s.splits, w.instrumentId, w.st.session!.date, b.available_at, etDate(s.now)),
         label: "last price before the release",
         at: b.end_at,
-      };
+      });
+      continue;
+    }
+    const prior = w.st.previous,
+      bar = prior && s.items.get(w.instrumentId)?.bars.find((x) => x.date === prior.date);
+    if (bar) out.set(w.key, { price: bar.close, label: "preceding regular close", at: prior.closeAt });
   }
-  const prior = st.previous,
-    bar = prior && s.items.get(instrumentId)?.bars.find((b) => b.date === prior.date);
-  return bar ? { price: bar.close, label: "preceding regular close", at: prior.closeAt } : null;
+  return out;
 }
 export async function binaryInHold(sql: Q, s: Snapshot, issuerId: string, p: Params): Promise<string | null> {
   return (await binariesInHold(sql, s, [issuerId], p)).get(issuerId) ?? null;

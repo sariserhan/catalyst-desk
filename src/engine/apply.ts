@@ -136,8 +136,11 @@ export async function applyBatch(sql: Db, b: Batch, now: Date): Promise<number[]
     select issuer_id, 'revenue_ttm', period_start, period_end, value, unit, form, accession, filed_on, ${now} from desk.financial_facts where concept = 'revenue' and unit = 'USD' and form = '10-K' and period_end - period_start between 350 and 380 on conflict do nothing`;
   const events: number[] = [];
   for (const [source, docs] of Object.entries(b.documents ?? {})) {
-    const byCik = docs.some((d) => d.issuerIds?.some((i) => i.startsWith("cik:")))
-      ? new Map((await sql<{ cik: string; id: string }[]>`select cik, id from desk.issuers where cik is not null`).map((r) => [`cik:${r.cik}`, r.id]))
+    const ciks = [...new Set(docs.flatMap((d) => d.issuerIds ?? []).flatMap((i) => (i.startsWith("cik:") ? [i.slice(4)] : [])))];
+    const byCik = ciks.length
+      ? new Map(
+          (await sql<{ cik: string; id: string }[]>`select cik, id from desk.issuers where cik = any(${ciks}::text[])`).map((r) => [`cik:${r.cik}`, r.id]),
+        )
       : null;
     const ready = byCik ? docs.map((d) => ({ ...d, issuerIds: d.issuerIds?.flatMap((i) => byCik.get(i) ?? (i.startsWith("cik:") ? [] : [i])) })) : docs;
     events.push(...(await ingestDocuments(sql, source, ready, now)).events);

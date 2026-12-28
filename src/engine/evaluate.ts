@@ -4,7 +4,7 @@ import { sha } from "@/domain/identity";
 import { buildPlan, type Plan } from "@/domain/plan";
 import { etDate } from "@/domain/time";
 import { cached, type Db, type Q } from "@/server/db";
-import { baselineFor, binariesInHold, view, type Snapshot } from "./market";
+import { baselinesFor, binariesInHold, view, type Baseline, type Snapshot } from "./market";
 
 export async function currentConfig(sql: Db, now: Date): Promise<{ id: string; params: Params }> {
   const [c] = await sql<{ id: string; params: unknown }[]>`select id, params from desk.configs order by id desc limit 1`;
@@ -126,6 +126,7 @@ interface Loaded {
   binary: Map<string, string>;
   previous: Map<string, { id: string; input_hash: string; lasting: string | null; decided_at: Date }>;
   equity: { cash: number; equity: number };
+  baselines: Map<string, Baseline>;
 }
 /** Everything stored about these events in a few questions, whatever their number. A hosted database resends each answer only when it changed. */
 async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: string): Promise<Loaded> {
@@ -137,7 +138,7 @@ async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: str
         from desk.events e join desk.instruments i on i.issuer_id = e.issuer_id and i.valid_to is null where e.id = any(${ids}::bigint[]) and e.first_detected_at <= ${s.now} order by e.id, (i.security_type = 'common') desc, i.symbol`,
     ),
     issuers = [...new Set(events.map((e) => e.issuer_id))];
-  const [evidence, adverse, binary, previous, equity] = await Promise.all([
+  const [evidence, adverse, binary, previous, equity, baselines] = await Promise.all([
     cached<EvidenceRow[]>(sql, name("evidence"), () => evidenceOf(sql, ids, s)),
     cached<{ id: string; issuer_id: string; title: string; last_material_at: Date }[]>(
       sql,
@@ -153,6 +154,11 @@ async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: str
         sql`select x.id event_id, d.id, d.input_hash, d.lasting, d.decided_at from unnest(${ids}::bigint[]) x(id) cross join lateral (select id, input_hash, inputs->>'lasting' lasting, decided_at from desk.decisions where event_id = x.id order by decided_at desc, id desc limit 1) d order by x.id`,
     ),
     equityOf(sql, account, s),
+    baselinesFor(
+      sql,
+      s,
+      events.map((e) => ({ key: String(e.id), instrumentId: e.instrument_id, publishedAt: e.first_public_at })),
+    ),
   ]);
   return {
     events: new Map(events.map((e) => [String(e.id), e])),
@@ -161,6 +167,7 @@ async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: str
     binary,
     previous: new Map(previous.map((r) => [String(r.event_id), r])),
     equity,
+    baselines,
   };
 }
 export async function evaluateEvent(
@@ -196,7 +203,7 @@ async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: str
   if (!e || !m) return null;
   const p = cfg.params,
     ev = eventFacts(e, known.evidence.get(eventId) ?? [], s),
-    base = await baselineFor(sql, s, m.instrument.id, e.first_public_at),
+    base = known.baselines.get(eventId) ?? null,
     binary = known.binary.get(e.issuer_id) ?? null,
     eq = known.equity,
     since = new Date(+e.first_detected_at - 3 * 86_400_000),

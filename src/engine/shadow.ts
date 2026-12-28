@@ -3,7 +3,7 @@ import type { Params } from "@/domain/config";
 import { buildPlan } from "@/domain/plan";
 import { etDate, etInstant } from "@/domain/time";
 import type { Db } from "@/server/db";
-import { baselineFor, binaryInHold, view, type InstrumentMarket, type Snapshot } from "./market";
+import { baselinesFor, binariesInHold, view, type InstrumentMarket, type Snapshot } from "./market";
 import { equityOf } from "./evaluate";
 import { openIntent } from "./journal";
 
@@ -64,12 +64,21 @@ export async function runShadow(sql: Db, s: Snapshot, cfg: { id: string; params:
       >`select policy || '|' || instrument_id || '|' || coalesce(event_id, 0) || '|' || action || '|' || reason k from desk.shadow_observations where at >= ${etInstant(etDate(s.now), 0)}`
     ).map((r) => r.k),
   );
+  const all = Object.values(triggers).flat(),
+    baselines = await baselinesFor(sql, s, [
+      ...new Map(
+        all.flatMap((t) =>
+          t.eventId ? [[String(t.eventId), { key: String(t.eventId), instrumentId: t.m.instrument.id, publishedAt: t.publicAt }] as const] : [],
+        ),
+      ).values(),
+    ]),
+    binary = await binariesInHold(sql, s, [...new Set(all.map((t) => t.m.instrument.issuerId))], cfg.params);
   for (const policy of POLICIES) {
     const account = `shadow:${policy}`;
     let busy = false;
     for (const t of triggers[policy].sort((a, b) => a.order - b.order || a.m.instrument.id.localeCompare(b.m.instrument.id))) {
-      const base = policy === "price_volume" ? t.m.priorClose : ((await baselineFor(sql, s, t.m.instrument.id, t.publicAt))?.price ?? null);
-      const v = view(s, t.m, { baseline: base, binary: await binaryInHold(sql, s, t.m.instrument.issuerId, cfg.params) }),
+      const base = policy === "price_volume" ? t.m.priorClose : (baselines.get(String(t.eventId))?.price ?? null);
+      const v = view(s, t.m, { baseline: base, binary: binary.get(t.m.instrument.issuerId) ?? null }),
         blocked = marketBlockers(v, cfg.params)[0];
       let action = "blocked",
         reason = blocked?.text.replace(/[\d.]+(?=s old|×)/, "n") ?? "",

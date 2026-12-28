@@ -59,10 +59,12 @@ async function eventAlerts(sql: Db, s: Snapshot, since: Date) {
       s.now,
     );
   // Distinct origins only: reposts of one story count once.
-  const talk = await sql<
-    { issuer_id: string; symbol: string; day: number; n: number }[]
-  >`with x as (select i.issuer_id, floor(extract(epoch from ${s.now}::timestamptz - d.available_at) / 86400)::int as day, count(distinct d.origin_group_id)::int n from desk.documents d join desk.document_issuers i on i.document_id = d.id and i.status = 'linked' join desk.sources o on o.id = d.source_id and o.tier = 'social'
-      where d.available_at > ${new Date(+s.now - 8 * 86_400_000)} and d.available_at <= ${s.now} group by 1, 2) select x.*, n.symbol from x join desk.instruments n on n.issuer_id = x.issuer_id and n.valid_to is null where x.issuer_id in (select issuer_id from x where day = 0 and n >= 5)`;
+  const talk = await cached<{ issuer_id: string; symbol: string; day: number; n: number }[]>(
+    sql,
+    "discussion",
+    () => sql`with x as (select i.issuer_id, floor(extract(epoch from ${s.now}::timestamptz - d.available_at) / 86400)::int as day, count(distinct d.origin_group_id)::int n from desk.documents d join desk.document_issuers i on i.document_id = d.id and i.status = 'linked' join desk.sources o on o.id = d.source_id and o.tier = 'social'
+      where d.available_at > ${new Date(+s.now - 8 * 86_400_000)} and d.available_at <= ${s.now} group by 1, 2) select x.*, n.symbol from x join desk.instruments n on n.issuer_id = x.issuer_id and n.valid_to is null where x.issuer_id in (select issuer_id from x where day = 0 and n >= 5) order by 1, 2`,
+  );
   const [began] = talk.length
       ? await sql<{ at: Date | null }[]>`select min(d.available_at) at from desk.documents d join desk.sources o on o.id = d.source_id and o.tier = 'social'`
       : [],
@@ -113,9 +115,12 @@ export async function runCycle(
   // Risk on open positions always comes before anything new.
   await processPositions(sql, s, cfg);
   await maintainEvents(sql, s);
-  const events = await sql<
-    { id: string }[]
-  >`select id from desk.events where first_detected_at <= ${now} and stage <> 'superseded' and (last_material_at > ${new Date(+now - 10 * 86_400_000)} or milestone_at > ${now}) order by last_material_at desc limit 150`;
+  const events = await cached<{ id: string }[]>(
+    sql,
+    "current-events",
+    () =>
+      sql`select id from desk.events where first_detected_at <= ${now} and stage <> 'superseded' and (last_material_at > ${new Date(+now - 10 * 86_400_000)} or milestone_at > ${now}) order by last_material_at desc, id desc limit 150`,
+  );
   const evaluated = await evaluateEvents(
     sql,
     events.map((e) => e.id),
