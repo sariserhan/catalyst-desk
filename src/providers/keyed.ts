@@ -21,6 +21,18 @@ export function parseCurrentFilings(body: string) {
     return t && a ? [{ form: t[1]!, company: t[2]!, cik: t[3]!, role: t[4]!, accession: a[1]!, url: i.url, at: i.publishedAt }] : [];
   });
 }
+/**
+ * The file worth reading in a filing. Only Form 4 itself is read as data: prospectuses (424B) also begin with a 4 and can carry a table of fees in
+ * the same format, which says nothing about the offering.
+ */
+export function mainFile(form: string, all: string[]): { name: string | undefined; ownership: boolean } {
+  const names = all.filter((n) => !/filing-?fees/i.test(n)),
+    xml = /^4(\/A)?$/.test(form) ? names.find((n) => /\.xml$/i.test(n)) : undefined;
+  return {
+    name: xml ?? names.find((n) => /ex[-_]?99.*\.html?$/i.test(n)) ?? names.find((n) => /\.html?$/i.test(n) && !/index/i.test(n)),
+    ownership: !!xml,
+  };
+}
 /** Every transaction keeps its own code. Derivative rows and grants never become purchases. */
 export function parseOwnership(body: string) {
   const d = (parseXml(body) as { ownershipDocument?: Record<string, any> }).ownershipDocument;
@@ -267,15 +279,14 @@ const secAdapter: Adapter = {
         const idx = await sec(c, `${base}/index.json`),
           names = parseJson(idx.body, index).directory.item.map((i) => i.name);
         bytes += idx.bytes;
-        const xml = f.form.startsWith("4") ? names.find((n) => /\.xml$/i.test(n)) : undefined;
-        const main = xml ?? names.find((n) => /ex[-_]?99.*\.html?$/i.test(n)) ?? names.find((n) => /\.html?$/i.test(n) && !/index/i.test(n));
+        const { name: main, ownership } = mainFile(f.form, names);
         if (!main || !/^[\w.-]+$/.test(main)) {
           seen.add(f.accession);
           continue;
         }
         const r = await sec(c, `${base}/${main}`, 4_000_000);
         bytes += r.bytes;
-        const own = xml ? parseOwnership(r.body) : null;
+        const own = ownership ? parseOwnership(r.body) : null;
         docs.push({
           externalId: f.accession,
           accession: f.accession,

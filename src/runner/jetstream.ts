@@ -114,9 +114,16 @@ export async function runJetstream(sql: Db, signal: AbortSignal, log: (m: string
     };
     let flushes = 0;
     const flush = async () => {
-      const batch = buffer,
-        at = seq;
+      const batch = buffer;
       buffer = [];
+      // Posts that could not be stored wait for the next attempt. Storing one twice changes nothing.
+      await store(batch).catch((e) => {
+        buffer = [...batch, ...buffer].slice(0, 500);
+        throw e;
+      });
+    };
+    const store = async (batch: typeof buffer) => {
+      const at = seq;
       const deletes = batch.filter((d) => d.deleted),
         keep = deletes.length
           ? new Set(
@@ -147,7 +154,7 @@ export async function runJetstream(sql: Db, signal: AbortSignal, log: (m: string
     while (open && !signal.aborted) {
       await Promise.race([closed, wait(5_000, signal)]);
       if (Date.now() - seen > STALE) break;
-      await flush().catch((e: Error) => log(`jetstream store: ${e.message}`));
+      await flush().catch((e: Error) => log(`jetstream store: ${e.message || (e as { code?: string }).code || e.name}`));
     }
     ws.close();
     await flush().catch(() => {});

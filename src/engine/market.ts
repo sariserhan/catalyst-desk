@@ -65,9 +65,12 @@ export async function loadSplits(sql: Q, now: Date): Promise<Split[]> {
 }
 export async function onNewBasis(sql: Q, now: Date, from: string, splits: Split[], bars: Map<string, Bar[]>): Promise<Map<string, Bar[]>> {
   if (!splits.length) return bars;
-  const stored = await sql<
-    { id: string; d: string; at: Date }[]
-  >`select instrument_id id, session_date::text d, max(available_at) at from desk.daily_bars where instrument_id = any(${[...new Set(splits.map((s) => s.instrumentId))]}) and session_date >= ${from} and available_at <= ${now} and not imported and adjustment = 'split' group by 1, 2`;
+  const stored = await cached<{ id: string; d: string; at: Date }[]>(
+    sql,
+    `split-days:${from}`,
+    () =>
+      sql`select instrument_id id, session_date::text d, max(available_at) at from desk.daily_bars where instrument_id = any(${[...new Set(splits.map((s) => s.instrumentId))]}) and session_date >= ${from} and available_at <= ${now} and not imported and adjustment = 'split' group by 1, 2 order by 1, 2`,
+  );
   const at = new Map(stored.map((r) => [`${r.id}|${r.d}`, r.at])),
     today = etDate(now),
     out = new Map(bars);
@@ -105,8 +108,10 @@ async function volumes(sql: Q, now: Date, today: string, prior: string[], filter
   const old = await cached<VolumeRow[]>(
     sql,
     "volumes:before",
-    () => sql`select instrument_id, feed, session_date::text d, elapsed_min, cum_volume, end_at, available_at from desk.intraday_bars
-    where session_date = any(${prior}::date[]) and elapsed_min = any(${[...new Set(cur.map((c) => c.elapsed_min))]}::int[]) and bar_minutes = 15 and available_at <= ${now} order by session_date, instrument_id, feed, elapsed_min`,
+    // Only the minute each stock is compared at. Every stock at every minute would be about 14 times as many rows.
+    () => sql`select b.instrument_id, b.feed, b.session_date::text d, b.elapsed_min, b.cum_volume, b.end_at, b.available_at from desk.intraday_bars b
+    join unnest(${cur.map((c) => c.instrument_id)}::text[], ${cur.map((c) => c.feed)}::text[], ${cur.map((c) => c.elapsed_min)}::int[]) w(id, feed, elapsed) on b.instrument_id = w.id and b.feed = w.feed and b.elapsed_min = w.elapsed
+    where b.session_date = any(${prior}::date[]) and b.bar_minutes = 15 and b.available_at <= ${now} order by b.session_date, b.instrument_id`,
   );
   return [...old, ...cur];
 }

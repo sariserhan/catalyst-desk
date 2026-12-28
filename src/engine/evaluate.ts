@@ -27,6 +27,22 @@ export async function equityOf(sql: Q, account: string, s: Snapshot): Promise<{ 
     mark = p ? (s.items.get(p.instrument_id)?.quote?.bid ?? Number(p.entry_price)) : 0;
   return { cash, equity: cash + (p ? p.shares * mark : 0) };
 }
+/** Reasons that no change in price can remove. While one stands, an event cannot become a paper trade. */
+const LASTING = new Set([
+  "ineligible",
+  "eligibility_missing",
+  "corporate_action",
+  "manipulation",
+  "binary_event",
+  "denied",
+  "adverse",
+  "disputed",
+  "expired",
+  "unconfirmed",
+  "direction",
+  "observation_only",
+]);
+const BLOCKED_EVERY_MS = 2 * 3600_000;
 interface EventRow {
   id: string;
   issuer_id: string;
@@ -108,7 +124,7 @@ interface Loaded {
   evidence: Map<string, EvidenceRow[]>;
   adverse: Map<string, { id: string; title: string; last_material_at: Date }[]>;
   binary: Map<string, string>;
-  previous: Map<string, { id: string; input_hash: string; decided_at: Date }>;
+  previous: Map<string, { id: string; input_hash: string; lasting: string | null; decided_at: Date }>;
   equity: { cash: number; equity: number };
 }
 /** Everything stored about these events in a few questions, whatever their number. A hosted database resends each answer only when it changed. */
@@ -130,11 +146,11 @@ async function load(sql: Db, ids: string[], s: Snapshot, p: Params, account: str
         and first_detected_at <= ${s.now} and last_material_at <= ${s.now} order by last_material_at desc, id desc`,
     ),
     binariesInHold(sql, s, issuers, p),
-    cached<{ event_id: string; id: string; input_hash: string; decided_at: Date }[]>(
+    cached<{ event_id: string; id: string; input_hash: string; lasting: string | null; decided_at: Date }[]>(
       sql,
       name("previous"),
       () =>
-        sql`select x.id event_id, d.id, d.input_hash, d.decided_at from unnest(${ids}::bigint[]) x(id) cross join lateral (select id, input_hash, decided_at from desk.decisions where event_id = x.id order by decided_at desc, id desc limit 1) d order by x.id`,
+        sql`select x.id event_id, d.id, d.input_hash, d.lasting, d.decided_at from unnest(${ids}::bigint[]) x(id) cross join lateral (select id, input_hash, inputs->>'lasting' lasting, decided_at from desk.decisions where event_id = x.id order by decided_at desc, id desc limit 1) d order by x.id`,
     ),
     equityOf(sql, account, s),
   ]);
@@ -192,7 +208,11 @@ async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: str
     built = ask && m.n ? buildPlan({ ask, n: m.n, swing: m.swing(ask), ...eq }, p) : { reject: "No usable price or typical range" },
     plan = "plan" in built ? built.plan : null;
   const d = decide({ ...ev.facts, adverse }, v, plan, "reject" in built ? built.reject : null, p);
+  // What the evidence and the lasting reasons say, without anything that moves with the price.
+  const standing = d.blockers.map((b) => b.code).filter((c) => LASTING.has(c)),
+    lasting = standing.length ? sha(JSON.stringify([standing, d.catalystScore, d.catalystCoverage, ev.inputs, cfg.id])) : null;
   const inputs = {
+    lasting,
     ...ev.inputs,
     quoteAt: m.quote?.at ?? null,
     quoteFeed: m.quote?.feed ?? null,
@@ -229,6 +249,9 @@ async function evaluateOne(sql: Db, eventId: string, s: Snapshot, cfg: { id: str
     +s.now - +prev.decided_at < (d.state === "paper_candidate" ? 15 : 60) * 60_000 &&
     etDate(prev.decided_at) === etDate(s.now)
   )
+    return { ...result, decisionId: prev.id };
+  // A stale quote or a wider spread changes nothing about an event that is blocked anyway, so it is not worth a new record every minute.
+  if (prev && lasting && prev.lasting === lasting && +s.now - +prev.decided_at < BLOCKED_EVERY_MS && etDate(prev.decided_at) === etDate(s.now))
     return { ...result, decisionId: prev.id };
   if (prev && prev.input_hash === shape && s.state.phase !== "open") return { ...result, decisionId: prev.id };
   const json = (x: unknown) => sql.json(JSON.parse(JSON.stringify(x)));

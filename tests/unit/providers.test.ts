@@ -9,6 +9,7 @@ import {
   KEYED_ADAPTERS,
   parseBars,
   parseCompanyFacts,
+  mainFile,
   parseCurrentFilings,
   parseFinnhub,
   parseOwnership,
@@ -517,4 +518,12 @@ it("intraday history is filled in steps, so one failure cannot lose it all", asy
   spans.length = 0;
   await run(b.cursor!);
   expect(new Set(spans)).toEqual(new Set([3]));
+});
+
+it("reads Form 4 as data and every other filing as its own document, never its fee table", () => {
+  expect(mainFile("4", ["x-index.html", "form4.xml"])).toEqual({ name: "form4.xml", ownership: true });
+  expect(mainFile("4/A", ["form4.xml"])).toEqual({ name: "form4.xml", ownership: true });
+  expect(mainFile("424B5", ["x-index.html", "exfilingfees.htm", "exfilingfees_htm.xml", "form424b5.htm"])).toEqual({ name: "form424b5.htm", ownership: false });
+  expect(mainFile("424B2", ["ea1_ex-filingfees.htm", "ea1_ex-filingfees_htm.xml", "ea1_424b2.htm"])).toEqual({ name: "ea1_424b2.htm", ownership: false });
+  expect(mainFile("8-K", ["body.htm", "ex99-1.htm"])).toEqual({ name: "ex99-1.htm", ownership: false });
 });

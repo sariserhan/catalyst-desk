@@ -305,13 +305,31 @@ async function applyBars(sql: Db, bars: BarRow[], ids: Map<string, string>, now:
   );
   const groups = Map.groupBy(fifteen, (b) => `${b.symbol}|${b.feed}|${etDate(b.start)}`),
     out: Record<string, unknown>[] = [],
-    days = [...new Set([...groups.keys()].map((k) => k.split("|")[2]!))];
+    want: { id: string; feed: string; day: string; elapsed: number }[] = [];
+  // Only a series that starts late or skips an interval needs a stored total to continue from.
+  for (const [k, xs] of groups) {
+    const [symbol, feed, day] = k.split("|") as [string, string, string],
+      s = sessions.get(day);
+    if (!s) continue;
+    let expected = 15;
+    for (const b of xs.sort((a, z) => +a.start - +z.start)) {
+      const end = new Date(+b.start + 900_000);
+      if (b.start < s.open_at || end > s.close_at || end > now) continue;
+      const elapsed = minutes(s.open_at, end);
+      if (elapsed !== expected) want.push({ id: ids.get(symbol)!, feed, day, elapsed: elapsed - 15 });
+      expected = elapsed + 15;
+    }
+  }
   const stored = new Map(
-    (
-      await sql<
-        { k: string; cum: string }[]
-      >`select instrument_id || '|' || feed || '|' || session_date || '|' || elapsed_min k, cum_volume cum from desk.intraday_bars where bar_minutes = 15 and session_date = any(${days}::date[]) and instrument_id = any(${[...new Set(fifteen.map((b) => ids.get(b.symbol)!))]})`
-    ).map((r) => [r.k, Number(r.cum)]),
+    want.length
+      ? (
+          await sql<
+            { k: string; cum: string }[]
+          >`select b.instrument_id || '|' || b.feed || '|' || b.session_date || '|' || b.elapsed_min k, b.cum_volume cum from desk.intraday_bars b
+          join unnest(${want.map((w) => w.id)}::text[], ${want.map((w) => w.feed)}::text[], ${want.map((w) => w.day)}::text[], ${want.map((w) => w.elapsed)}::int[]) w(id, feed, day, elapsed)
+            on b.instrument_id = w.id and b.feed = w.feed and b.session_date = w.day::date and b.elapsed_min = w.elapsed where b.bar_minutes = 15`
+        ).map((r) => [r.k, Number(r.cum)])
+      : [],
   );
   for (const [k, xs] of groups) {
     const [symbol, feed, day] = k.split("|") as [string, string, string],
