@@ -106,9 +106,12 @@ async function eventAlerts(sql: Db, s: Snapshot, since: Date) {
   }
 }
 const RENEW = 40;
+/** How long after the close a stock's daily check may take. After that its stories are judged without it. */
+const CHECK_MS = 3 * 3600_000;
 /**
- * Only the newest stories are judged in every round. An older one is judged again when the daily check of its stock says something else than its last decision
- * did, a few at a time. Returns whether more are waiting.
+ * Only the newest stories are judged in every round. An older one is judged again after each session, once the daily check of its stock is in, so its reasons
+ * never speak of an earlier day. It is also judged again when that check says something else than its last decision did. This takes a few at a time, and once a
+ * session is enough: every decision is kept for good. Returns whether more are waiting.
  */
 async function renewOlder(
   sql: Db,
@@ -116,14 +119,17 @@ async function renewOlder(
   cfg: { id: string; params: Params },
   o: { deadline?: number; least?: number; cut: () => void },
 ): Promise<boolean> {
-  const last = s.sessions.filter((x) => x.closeAt <= s.now).at(-1)?.date;
+  const last = s.sessions.filter((x) => x.closeAt <= s.now).at(-1);
   if (!last) return false;
+  const late = +s.now - +last.closeAt > CHECK_MS;
   const due = (
     await sql<{ id: string; instrument_id: string }[]>`select e.id::text, d.instrument_id from desk.events e
-      cross join lateral (select instrument_id, features from desk.decisions where event_id = e.id and decided_at <= ${s.now} order by decided_at desc, id desc limit 1) d
-      join desk.instruments i on i.id = d.instrument_id and i.valid_to is null join desk.eligibility g on g.instrument_id = d.instrument_id and g.as_of = ${last}
+      cross join lateral (select instrument_id, features, decided_at from desk.decisions where event_id = e.id and decided_at <= ${s.now} order by decided_at desc, id desc limit 1) d
+      join desk.instruments i on i.id = d.instrument_id and i.valid_to is null left join desk.eligibility g on g.instrument_id = d.instrument_id and g.as_of = ${last.date}
       where e.stage <> 'superseded' and e.first_detected_at <= ${s.now} and e.last_material_at > ${new Date(+s.now - 10 * 86_400_000)}
-        and (d.features->'eligible' is distinct from to_jsonb(g.eligible) or d.features->'eligibilityReasons' is distinct from to_jsonb(g.reasons)) order by e.last_material_at desc, e.id desc`
+        and ((d.decided_at < ${last.closeAt} and (g.instrument_id is not null or ${late}))
+          or (g.instrument_id is not null and (d.features->'eligible' is distinct from to_jsonb(g.eligible) or d.features->'eligibilityReasons' is distinct from to_jsonb(g.reasons))))
+      order by e.last_material_at desc, e.id desc`
   ).filter((e) => s.items.has(e.instrument_id));
   if (!due.length) return false;
   const done = await evaluateEvents(

@@ -2,7 +2,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { nothingNew } from "@/engine/cycle";
 import { tick } from "@/runner/tick";
 import { envSchema } from "@/server/env";
-import { later, scene } from "./scene";
+import { etInstant } from "@/domain/time";
+import { at, DAY, later, scene } from "./scene";
 let w: Awaited<ReturnType<typeof scene>>;
 beforeAll(async () => {
   w = await scene();
@@ -149,4 +150,35 @@ it("still judges stories when loading took all the time, and repeats a round tha
   expect(await quiet(850, { ...late, least: 15_000 })).toBe(false);
   expect(await now()).toBe(false);
   await settle(855);
+});
+it("judges an older story again once after each session, when the daily check of its stock is in or long overdue", async () => {
+  const all = async () =>
+      w.sql<
+        { codes: string[]; decided_at: Date }[]
+      >`select decided_at, (select array_agg(b->>'code') from jsonb_array_elements(blockers) b) codes from desk.decisions where event_id = ${w.event} order by decided_at desc, id desc`,
+    go = (when: Date) => tick(w.sql, { now: when, deadline: Date.now() + 30_000, env, force: true }),
+    before = await all(),
+    trades = (await w.sql`select 1 from desk.positions`).length;
+  expect(before[0]!.codes).not.toContain("closed");
+  // The session is over, but the check of the stock is not in yet.
+  await go(at(17));
+  expect(await all()).toHaveLength(before.length);
+  await w.sql`insert into desk.eligibility select (jsonb_populate_record(g, jsonb_build_object('as_of', ${DAY}::text))).* from desk.eligibility g where g.as_of = '2026-09-15' and g.instrument_id = (select id from desk.instruments where symbol = 'NWS')`;
+  await go(at(17, 5));
+  const once = await all();
+  expect(once).toHaveLength(before.length + 1);
+  expect(once[0]!.codes).toContain("closed");
+  await go(at(17, 10));
+  await go(at(21));
+  expect(await all()).toHaveLength(once.length);
+  // The next day's check never comes. The story is not left with yesterday's reasons for it.
+  const next = (h: number) => etInstant("2026-09-17", h);
+  await go(next(17));
+  expect(await all()).toHaveLength(once.length);
+  // The 160 newer stories go first, 40 a round.
+  for (let i = 0; i < 7; i++) await go(new Date(+next(20) + i * 60_000));
+  const twice = await all();
+  expect(twice).toHaveLength(once.length + 1);
+  expect(twice[0]!.codes).toContain("eligibility_missing");
+  expect(await w.sql`select 1 from desk.positions`).toHaveLength(trades);
 });
