@@ -3,9 +3,10 @@ import { runJetstream, wait } from "../src/runner/jetstream";
 import { runAnalyst } from "../src/runner/analyst";
 import { acquire, release } from "../src/runner/lease";
 import { HOLDER, registerSources, tick } from "../src/runner/tick";
-import { ready } from "../src/server/db";
+import { db, ready } from "../src/server/db";
 import { env } from "../src/server/env";
 import { marketWatch } from "../src/server/local-model";
+import { untilOnline } from "../src/server/offline";
 const e = env(),
   stop = new AbortController(),
   log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
@@ -15,7 +16,9 @@ for (const s of ["SIGINT", "SIGTERM"] as const)
     log("finishing the current pass");
     stop.abort();
   });
-const sql = await ready();
+const online = <T>(step: () => Promise<T>) => untilOnline(step, (ms) => wait(ms, stop.signal), log, stop.signal);
+await online(ready);
+const sql = db();
 log(`worker started in ${e.APP_MODE} mode`);
 if (e.APP_MODE === "demo") {
   // One real second is one simulated minute while playing. No network is used.
@@ -34,7 +37,7 @@ if (e.APP_MODE === "demo") {
     await wait(1_000, stop.signal);
   }
 } else {
-  await registerSources(sql);
+  await online(() => registerSources(sql));
   const stream = e.ENABLE_COLLECTION && e.ENABLE_JETSTREAM ? runJetstream(sql, stop.signal, log) : null;
   // Its own loop, so collection never waits for the model.
   const analyst = runAnalyst(sql, e, stop.signal, log);
@@ -59,3 +62,5 @@ if (e.APP_MODE === "demo") {
 }
 await sql.end({ timeout: 5 });
 log("stopped");
+// A socket whose other end no longer answers would keep the process alive for minutes.
+process.exit(0);

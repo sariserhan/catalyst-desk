@@ -9,8 +9,10 @@ loadEnvFiles();
 if (process.env.INVOCATION_ID && !process.env.OWNER_PASSWORD_HASH) throw new Error("No login yet. Run: APP_MODE=research pnpm setup:owner");
 await dbUp("research");
 const { ready } = await import("../src/server/db"),
-  sql = await ready().catch((e: Error) => {
+  { untilOnline } = await import("../src/server/offline"),
+  { setTimeout: wait } = await import("node:timers/promises"),
+  sql = await untilOnline(ready, (ms) => wait(ms), console.log).catch((e: Error) => {
     throw new Error(`The research database is not ready. Run: APP_MODE=research pnpm db:migrate\n${e.message}`);
   });
-await sql.end();
+await sql?.end();
 launch("research", await ensureOwner("research"));

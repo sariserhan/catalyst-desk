@@ -76,20 +76,35 @@ export async function accounts(sql: Db): Promise<Set<string>> {
 /** Long-running; worker only. Reconnects from the saved cursor and records any gap. */
 export async function runJetstream(sql: Db, signal: AbortSignal, log: (m: string) => void) {
   const STALE = 60_000;
-  let attempt = 0;
-  while (!signal.aborted) {
+  let attempt = 0,
+    unread = 0;
+  const saved = async () => {
     const [c] = await sql<{ cursor: { seq?: number; at?: string }; paused: boolean }[]>`select cursor, paused from desk.connectors where id = 'jetstream'`;
-    if (!c || c.paused) {
+    return !c || c.paused ? null : { c, aliases: await loadAliases(sql), chosen: await accounts(sql) };
+  };
+  while (!signal.aborted) {
+    let start: Awaited<ReturnType<typeof saved>>;
+    try {
+      start = await saved();
+      unread = 0;
+    } catch (e) {
+      // Nothing is lost: the stream continues from the saved position once the database can be read.
+      if (!unread++) log(`jetstream waits for the database: ${(e as Error).message || (e as { code?: string }).code}`);
+      await wait(Math.min(60_000, 1_000 * 2 ** Math.min(unread, 6)), signal);
+      continue;
+    }
+    if (!start) {
       await wait(30_000, signal);
       continue;
     }
-    let aliases = await loadAliases(sql),
+    const { c } = start;
+    let aliases = start.aliases,
       buffer: DocumentInput[] = [],
       seq = c.cursor.seq ?? 0,
       seen = Date.now(),
       first = true,
       loaded = Date.now(),
-      chosen = await accounts(sql);
+      chosen = start.chosen;
     const ws = new WebSocket(`${HOST}?collections=app.bsky.feed.post&kinds=commit${seq ? `&cursor=${seq}` : ""}`, ["xrpc.v1.json"]);
     const closed = new Promise<void>((r) => {
       ws.onclose = () => r();
