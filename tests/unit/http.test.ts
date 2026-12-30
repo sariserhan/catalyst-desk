@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { MockAgent } from "undici";
 import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -86,5 +87,26 @@ describe("untrusted content", () => {
   it("never invents a time", () => {
     expect(published("2026-05-01")).toMatchObject({ publishedAt: null, publishedDate: "2026-05-01" });
     expect(published("May 1 2026 10:00")).toMatchObject({ publishedAt: null, publishedDate: null });
+  });
+});
+
+describe("compressed answers", () => {
+  const u = new URL(FEED),
+    text = "abc ".repeat(5_000),
+    packed = gzipSync(text),
+    reply = (body: Buffer, headers = { "content-encoding": "gzip" }) =>
+      mock
+        .get(u.origin)
+        .intercept({ path: u.pathname + u.search, headers: { "accept-encoding": "gzip" } })
+        .reply(200, body, { headers });
+  it("unpacks the text and counts what travelled", async () => {
+    reply(packed);
+    expect(await get({ gzip: true })).toMatchObject({ body: text, bytes: packed.length });
+  });
+  it("limits the unpacked size, and refuses an answer that breaks off", async () => {
+    reply(packed);
+    await expect(get({ gzip: true, maxBytes: 10_000 })).rejects.toMatchObject({ kind: "too_large" });
+    reply(packed.subarray(0, packed.length - 12));
+    await expect(get({ gzip: true })).rejects.toMatchObject({ kind: "network" });
   });
 });

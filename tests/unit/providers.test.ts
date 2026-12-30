@@ -492,6 +492,41 @@ describe("market screen", () => {
     expect(b).toMatchObject({ againS: 5, cursor: { next: 600 } });
     expect((await run(b.cursor!)).cursor).toMatchObject({ next: 700, kept: ["S600"] });
   });
+  it("keeps what arrived, asks for less when the line is slow, and gives up only when nothing smaller is left", async () => {
+    const slow =
+        (most: number): Fetcher =>
+        async (url) => {
+          if (new URL(String(url)).searchParams.get("symbols")!.split(",").length > most) throw new ProviderError("timeout", "request timed out");
+          return fetch(url);
+        },
+      go = (most: number, cursor: Record<string, unknown>) =>
+        adapter("alpaca_universe").run(
+          ctx(slow(most), { symbols, now, cursor, deadline: Date.now() + 60_000, screen: { price: 10, dollarVolume: 50_000_000 } }),
+        );
+    let c: Record<string, unknown> = {};
+    const sizes: unknown[] = [];
+    for (let i = 0; i < 2; i++) {
+      const r = await go(60, c);
+      expect(r).toMatchObject({ againS: 5, records: 0 });
+      c = r.cursor!;
+      sizes.push(c.size);
+    }
+    expect(sizes).toEqual([100, 50]);
+    // Three requests of 50 pass, then it tries 100 again and falls back without losing its place.
+    const r = await go(60, c);
+    expect(r.cursor).toMatchObject({ next: 150, size: 50 });
+    expect(new Set(r.bars!.map((b) => b.symbol))).toEqual(new Set(["S0", "S100"]));
+    await expect(go(10, { ...c, size: 25 })).rejects.toMatchObject({ kind: "timeout" });
+    // One request of three fails: the ones before it count.
+    const one: Fetcher = async (url) => {
+        if (String(url).includes("S200%2C")) throw new ProviderError("network", "connection failed");
+        return fetch(url);
+      },
+      part = await adapter("alpaca_universe").run(
+        ctx(one, { symbols, now, cursor: {}, deadline: Date.now() + 60_000, screen: { price: 10, dollarVolume: 50_000_000 } }),
+      );
+    expect(part.cursor).toMatchObject({ next: 200, kept: ["S0", "S100"] });
+  });
   it("screens again the same day when many names join at once, but not for a few", async () => {
     const done = { day: "2026-12-24", next: 690, of: 690, kept: [] };
     expect((await run(done)).bars).toEqual([]);
@@ -539,4 +574,51 @@ it("starts a current report at its first item and leaves other filings as they a
   );
   expect(filingText("8-K/A", "<p>No items at all</p>")).toBe("No items at all");
   expect(filingText("10-Q", "<p>Intro. Item 1.01 Risk</p>")).toBe("Intro. Item 1.01 Risk");
+});
+
+it("reads a stock's long daily history once, then only the days since", async () => {
+  const spans: [number, number][] = [],
+    symbols = Array.from({ length: 60 }, (_, i) => `S${i}`),
+    run = (now: string, cursor: Record<string, unknown>, broken = false) =>
+      adapter("alpaca_daily").run(
+        ctx(
+          async (url) => {
+            const q = new URL(String(url)).searchParams,
+              days = Math.round((+new Date(q.get("end")!) - +new Date(q.get("start")!)) / 86_400_000);
+            if (broken && days === 150) throw new ProviderError("timeout", "request timed out");
+            spans.push([q.get("symbols")!.split(",").length, days]);
+            return ok(
+              JSON.stringify({
+                bars: Object.fromEntries(
+                  q
+                    .get("symbols")!
+                    .split(",")
+                    .map((s) => [s, [{ t: "2026-12-22T05:00:00Z", o: 5, h: 5, l: 5, c: 5, v: 5 }]]),
+                ),
+                next_page_token: null,
+              }),
+            );
+          },
+          { symbols, now: new Date(now), cursor, deadline: Date.now() + 30_000 },
+        ),
+      );
+  const a = await run("2026-12-23T23:00:00Z", {});
+  expect(a).toMatchObject({ againS: 5, cursor: { through: "2026-12-23" } });
+  expect(spans).toEqual([
+    [20, 150],
+    [20, 150],
+  ]);
+  // A slow line delays the rest, but what came with it is kept.
+  const cut = await run("2026-12-23T23:01:00Z", a.cursor!, true);
+  expect(cut).toMatchObject({ records: 40, againS: 60 });
+  expect(cut.cursor!.had).toHaveLength(40);
+  const b = await run("2026-12-23T23:02:00Z", cut.cursor!);
+  expect(b.againS).toBeUndefined();
+  expect(b.cursor!.had).toHaveLength(60);
+  spans.length = 0;
+  await run("2026-12-28T23:00:00Z", b.cursor!);
+  expect(new Set(spans.map((x) => x[1]))).toEqual(new Set([12]));
+  spans.length = 0;
+  await run("2027-04-28T23:00:00Z", b.cursor!);
+  expect(new Set(spans.map((x) => x[1]))).toEqual(new Set([150]));
 });

@@ -356,7 +356,11 @@ const secAdapter: Adapter = {
 const alpacaPace = new Throttle(100, 60_000);
 export const alpaca = async (c: Pick<Context, "fetch" | "env">, url: string) => {
   await alpacaPace.take();
-  return c.fetch(url, { headers: { "APCA-API-KEY-ID": c.env.ALPACA_API_KEY_ID!, "APCA-API-SECRET-KEY": c.env.ALPACA_API_SECRET_KEY! }, maxBytes: 12_000_000 });
+  return c.fetch(url, {
+    headers: { "APCA-API-KEY-ID": c.env.ALPACA_API_KEY_ID!, "APCA-API-SECRET-KEY": c.env.ALPACA_API_SECRET_KEY! },
+    maxBytes: 12_000_000,
+    gzip: true,
+  });
 };
 const barsSchema = z.object({
   bars: z.record(z.string(), z.array(z.object({ t: z.string(), o: z.number(), h: z.number(), l: z.number(), c: z.number(), v: z.number() }))).nullable(),
@@ -475,7 +479,31 @@ const daily: Adapter = {
   needs: alpacaKeys,
   coverage: "All-exchange daily bars, split-adjusted",
   terms: quotes.terms,
-  run: (c) => history(c, "day", 150),
+  /** A name's long history is read once, 40 names at a time. Later passes read only the days since the last complete one, as a stored bar never changes. */
+  async run(c) {
+    const { had, through } = z.object({ had: z.array(z.string()).catch([]), through: z.iso.date().optional().catch(undefined) }).parse(c.cursor),
+      settled = settledSession(c.now),
+      gap = through ? Math.round((Date.parse(settled) - Date.parse(through)) / 86_400_000) : Infinity,
+      // After a long pause everything is read again.
+      filled = new Set(gap <= 60 ? had : []),
+      waiting = c.symbols.filter((s) => !filled.has(s)),
+      fresh = waiting.slice(0, 40),
+      old = await history({ ...c, symbols: c.symbols.filter((s) => filled.has(s)) }, "day", Math.min(gap, 60) + 7),
+      long = await history({ ...c, symbols: fresh }, "day", 150, 20).catch((e: unknown) => {
+        // What the first part brought is kept.
+        if (!old.records || !isSlow(e)) throw e;
+        return { bars: [], bytes: 0, records: 0, notes: ["long history: request timed out"] } satisfies Batch;
+      }),
+      notes = [...(old.notes ?? []), ...(long.notes ?? [])];
+    return {
+      bars: [...old.bars!, ...long.bars!],
+      bytes: old.bytes + long.bytes,
+      records: old.records + long.records,
+      ...(notes.length ? { notes } : {}),
+      cursor: { had: c.symbols.filter((s) => filled.has(s) || (!long.notes && fresh.includes(s))), through: old.notes ? through : settled },
+      ...(notes.length ? { againS: 60 } : waiting.length > fresh.length ? { againS: 5 } : {}),
+    };
+  },
 };
 /** Smaller companies are not in the liquid screen, but a story about one still needs a chart. Never makes a stock eligible by itself. */
 const inNews: Adapter = {
@@ -504,7 +532,11 @@ const intraday: Adapter = {
       fresh = waiting.slice(0, 40),
       parts = await Promise.all([
         history({ ...c, symbols: c.symbols.filter((s) => filled.has(s)) }, "15min", 3),
-        history({ ...c, symbols: fresh }, "15min", 32),
+        // Failing here leaves those names waiting, and keeps what came for the others.
+        history({ ...c, symbols: fresh }, "15min", 32, 20).catch((e: unknown): Batch => {
+          if (filled.size === 0 || !isSlow(e)) throw e;
+          return { bars: [], bytes: 0, records: 0, notes: ["long history: request timed out"] };
+        }),
       ]);
     const notes = parts.flatMap((p) => p.notes ?? []);
     return {
@@ -514,11 +546,14 @@ const intraday: Adapter = {
       notes,
       // Names no longer watched drop out, so they are refilled if they return.
       cursor: { filled: c.symbols.filter((s) => filled.has(s) || (!parts[1].notes && fresh.includes(s))) },
-      ...(waiting.length > fresh.length ? { againS: 5 } : {}),
+      ...(parts[1].notes ? { againS: 60 } : waiting.length > fresh.length ? { againS: 5 } : {}),
     };
   },
 };
-const BATCH = 200;
+/** The connection was too slow or dropped, so a smaller request may still succeed. */
+const isSlow = (e: unknown) => e instanceof ProviderError && (e.kind === "timeout" || e.kind === "network");
+const BATCH = 200,
+  SMALLEST = 25;
 /** Once per completed session, screens every listed common stock on price and typical dollar volume, and keeps history only for those near the limits. */
 const universe: Adapter = {
   id: "alpaca_universe",
@@ -535,14 +570,18 @@ const universe: Adapter = {
       same = c.cursor.day === session && !joined,
       kept = new Set((c.cursor.kept as string[] | undefined) ?? []),
       bars: BarRow[] = [];
-    let next = same ? Number(c.cursor.next ?? 0) : 0,
+    // Requests shrink when the connection cannot carry them in time, and grow again when it can.
+    let size = Math.min(BATCH, Math.max(SMALLEST, Number(c.cursor.size) || BATCH)),
+      failure: unknown = null,
+      next = same ? Number(c.cursor.next ?? 0) : 0,
       bytes = 0,
       records = 0;
     if (same && next >= c.symbols.length) return { bytes: 0, records: 0, unchanged: true };
     const started = Date.now();
     while (next < c.symbols.length && Date.now() < c.deadline - 15_000 && Date.now() - started < 20_000) {
-      const groups = [0, 1, 2].map((k) => c.symbols.slice(next + k * BATCH, next + (k + 1) * BATCH)).filter((g) => g.length);
-      const done = await Promise.all(
+      const begun = Date.now(),
+        groups = [0, 1, 2].map((k) => c.symbols.slice(next + k * size, next + (k + 1) * size)).filter((g) => g.length);
+      const done = await Promise.allSettled(
         groups.map(async (symbols) => {
           const recent = await history({ ...c, symbols }, "day", 35, BATCH),
             by = Map.groupBy(recent.bars ?? [], (b) => b.symbol);
@@ -554,6 +593,7 @@ const universe: Adapter = {
           const add = liquid.filter((s) => !kept.has(s)),
             full = add.length ? await history({ ...c, symbols: add }, "day", 150, BATCH) : null;
           return {
+            n: symbols.length,
             cut: !!(recent.notes || full?.notes),
             add,
             bytes: recent.bytes + (full?.bytes ?? 0),
@@ -561,16 +601,38 @@ const universe: Adapter = {
           };
         }),
       );
-      if (done.some((d) => d.cut)) break;
-      for (const d of done) {
-        for (const s of d.add) kept.add(s);
-        for (const b of d.bars) bars.push(b);
-        bytes += d.bytes;
+      // Whatever arrived ahead of the first gap is kept.
+      let whole = true;
+      for (const r of done) {
+        if (r.status === "rejected") {
+          if (!isSlow(r.reason)) throw r.reason;
+          failure = r.reason;
+        }
+        if (r.status === "rejected" || r.value.cut) {
+          whole = false;
+          break;
+        }
+        for (const s of r.value.add) kept.add(s);
+        for (const b of r.value.bars) bars.push(b);
+        bytes += r.value.bytes;
+        next += r.value.n;
       }
-      next += groups.reduce((n, g) => n + g.length, 0);
       records = bars.length;
+      if (!whole) break;
+      if (Date.now() - begun < 6_000) size = Math.min(BATCH, size * 2);
     }
-    return { bars, bytes, records, cursor: { day: session, next, of: c.symbols.length, kept: [...kept] }, ...(next < c.symbols.length ? { againS: 5 } : {}) };
+    if (failure) {
+      // Nothing smaller is left to try, so this counts as a failure and waits longer each time.
+      if (size === SMALLEST && next === (same ? Number(c.cursor.next ?? 0) : 0)) throw failure;
+      size = Math.max(SMALLEST, Math.floor(size / 2));
+    }
+    return {
+      bars,
+      bytes,
+      records,
+      cursor: { day: session, next, of: c.symbols.length, size, kept: [...kept] },
+      ...(next < c.symbols.length ? { againS: 5 } : {}),
+    };
   },
 };
 const calendar: Adapter = {

@@ -1,5 +1,7 @@
 import { lookup as dnsLookup } from "node:dns";
 import type { LookupFunction } from "node:net";
+import { pipeline, type Readable } from "node:stream";
+import { createGunzip } from "node:zlib";
 import ipaddr from "ipaddr.js";
 import { Agent, request, type Dispatcher } from "undici";
 import { env } from "@/server/env";
@@ -96,7 +98,10 @@ export interface FetchOptions {
   headers?: Record<string, string>;
   /** Sent as the body of a search. Every other request only reads. */
   json?: unknown;
+  /** Applies to the text, also when it travels compressed. */
   maxBytes?: number;
+  /** Asks for a compressed answer. */
+  gzip?: boolean;
   timeoutMs?: number;
   approved?: string[];
   dispatcher?: Dispatcher;
@@ -104,6 +109,7 @@ export interface FetchOptions {
 export interface Fetched {
   status: number;
   body: string;
+  /** As sent over the network. */
   bytes: number;
   headers: Record<string, string>;
   notModified: boolean;
@@ -126,6 +132,7 @@ export const safeFetch: Fetcher = async (raw, o = {}) => {
         ...(o.json === undefined ? {} : { method: "POST" as const, body: JSON.stringify(o.json) }),
         headers: {
           "user-agent": "catalyst-desk/0.1 (private research tool)",
+          ...(o.gzip ? { "accept-encoding": "gzip" } : {}),
           ...(o.json === undefined ? {} : { "content-type": "application/json" }),
           ...(url.host === first.host ? o.headers : {}),
         },
@@ -144,10 +151,17 @@ export const safeFetch: Fetcher = async (raw, o = {}) => {
         return { status: s, body: "", bytes: 0, headers, notModified: true };
       }
       const chunks: Buffer[] = [];
-      let bytes = 0;
-      for await (const c of res.body) {
-        bytes += c.length;
-        if (bytes > max) {
+      let bytes = 0,
+        size = 0,
+        text: Readable = res.body;
+      if (o.gzip && headers["content-encoding"] === "gzip") {
+        res.body.on("data", (c: Buffer) => (bytes += c.length));
+        // An error on either side ends the reading below.
+        text = pipeline(res.body, createGunzip(), () => {});
+      }
+      for await (const c of text) {
+        size += c.length;
+        if (size > max) {
           res.body.destroy();
           throw new ProviderError("too_large", `response exceeded ${max} bytes`);
         }
@@ -161,7 +175,7 @@ export const safeFetch: Fetcher = async (raw, o = {}) => {
         body: Buffer.concat(chunks)
           .toString("utf8")
           .replace(/^\uFEFF/, ""),
-        bytes,
+        bytes: bytes || size,
         headers,
         notModified: false,
       };
