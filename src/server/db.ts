@@ -44,16 +44,18 @@ export async function recordTransfer(sql: Db, now: Date) {
   await sql`insert into desk.settings values ('transfer', ${sql.json({ [day]: n })}, ${now}) on conflict (key) do update set updated_at = excluded.updated_at,
     value = (select jsonb_object_agg(k, v) from jsonb_each(desk.settings.value || jsonb_build_object(${day}::text, coalesce((desk.settings.value->>${day})::bigint, 0) + ${n}::bigint)) as e(k, v) where k > ${old})`;
 }
-/** `regenerable` skips the wait for each disk flush. Only ever used for simulated data. */
-export function connect(url: string, max = 8, regenerable = false): Db {
+/** `regenerable` skips the wait for each disk flush. Only ever used for simulated data. `lasting` keeps the connection open, for a second database beside the main one. */
+export function connect(url: string, max = 8, regenerable = false, lasting = false): Db {
   const u = new URL(url);
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
   const ca = authorityFor(u.hostname);
-  remote ||= !local;
-  meter().ports.add(Number(u.port || 5432));
+  remote ||= !local && !lasting;
+  const m = meter();
+  // What a database on this computer sends costs nothing.
+  if (!local || lasting) m.ports.add(Number(u.port || 5432));
   return postgres(url, {
     max,
-    idle_timeout: 20,
+    ...(lasting ? { max_lifetime: null } : { idle_timeout: 20 }),
     connect_timeout: 10,
     prepare: u.port !== "6543", // transaction poolers cannot hold named statements
     ssl: local ? false : { rejectUnauthorized: true, ...(ca ? { ca } : {}) },

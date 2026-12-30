@@ -2,7 +2,9 @@ import { advanceTo, clock } from "../src/demo/sim";
 import { runJetstream, wait } from "../src/runner/jetstream";
 import { runAnalyst } from "../src/runner/analyst";
 import { acquire, release } from "../src/runner/lease";
+import { runSite } from "../src/runner/site";
 import { HOLDER, registerSources, tick } from "../src/runner/tick";
+import { isCopy } from "../src/server/copy";
 import { db, ready } from "../src/server/db";
 import { env } from "../src/server/env";
 import { marketWatch } from "../src/server/local-model";
@@ -37,10 +39,12 @@ if (e.APP_MODE === "demo") {
     await wait(1_000, stop.signal);
   }
 } else {
+  if (await online(() => isCopy(sql))) throw new Error("DATABASE_URL is the website's copy. The worker belongs with the main database");
   await online(() => registerSources(sql));
   const stream = e.ENABLE_COLLECTION && e.ENABLE_JETSTREAM ? runJetstream(sql, stop.signal, log) : null;
   // Its own loop, so collection never waits for the model.
-  const analyst = runAnalyst(sql, e, stop.signal, log);
+  const analyst = runAnalyst(sql, e, stop.signal, log),
+    site = e.SITE_DATABASE_URL ? runSite(sql, e.SITE_DATABASE_URL, stop.signal, log) : null;
   if (!e.ENABLE_COLLECTION) log("ENABLE_COLLECTION is false, so no source is contacted");
   while (!stop.signal.aborted) {
     try {
@@ -58,7 +62,7 @@ if (e.APP_MODE === "demo") {
     // Prices are only read around market hours. No source is due more than once a minute outside them.
     await wait(marketWatch(new Date()) ? 20_000 : 60_000, stop.signal);
   }
-  await Promise.all([stream, analyst]);
+  await Promise.all([stream, analyst, site]);
 }
 await sql.end({ timeout: 5 });
 log("stopped");

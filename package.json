@@ -18,6 +18,7 @@
     "db:up": "tsx scripts/db-up.ts",
     "db:check": "tsx scripts/db-up.ts --check",
     "db:migrate": "tsx scripts/migrate.ts",
+    "db:site": "tsx scripts/site-copy.ts",
     "db:backup": "tsx scripts/backup.ts",
     "db:backup:daily": "tsx scripts/backup-daily.ts",
     "db:restore-check": "tsx scripts/restore-check.ts",

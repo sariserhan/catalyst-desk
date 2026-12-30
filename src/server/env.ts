@@ -14,7 +14,7 @@ export function decodeHash(value: string): string {
 export const validHash = (value: string) => PHC.test(decodeHash(value));
 const LOGIN = ["OWNER_PASSWORD_HASH", "SESSION_SECRET", "CRON_SECRET"];
 /** Settings in .env describe the real desk. The demo never takes its database or address from there. */
-const REAL_ONLY = ["APP_MODE", "APP_ORIGIN", "RUNNER_MODE", "DATABASE_URL", "MIGRATION_DATABASE_URL"];
+const REAL_ONLY = ["APP_MODE", "APP_ORIGIN", "RUNNER_MODE", "DATABASE_URL", "MIGRATION_DATABASE_URL", "SITE_DATABASE_URL", "SITE_MIGRATION_DATABASE_URL"];
 /** Reads without expanding "$", then drops blanks so an empty line never hides a value from the other file. */
 function readEnv(path: string): Record<string, string> {
   if (!existsSync(/*turbopackIgnore: true*/ path)) return {};
@@ -55,6 +55,7 @@ export const envSchema = z.object({
   RUNNER_MODE: z.preprocess(blank, z.enum(["worker", "vercel"]).default("worker")),
   DATABASE_URL: optional,
   MIGRATION_DATABASE_URL: optional,
+  SITE_DATABASE_URL: optional,
   OWNER_PASSWORD_HASH: z.preprocess(
     blank,
     z.string().refine(validHash, "must be an Argon2id hash. If it was cut short, a loader expanded its $ signs").optional(),

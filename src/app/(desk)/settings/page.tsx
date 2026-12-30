@@ -68,13 +68,15 @@ export default async function Settings() {
       sql`select value from desk.settings where key = 'notifications'`,
       sql`select at, action from desk.audit_log order by id desc limit 8`,
     ]);
-  const [[moved], [follows], tests] = await Promise.all([
-      sql<{ value: Record<string, number> }[]>`select value from desk.settings where key = 'transfer'`,
+  const [moved, [follows], tests] = await Promise.all([
+      sql<
+        { d: string; n: number }[]
+      >`select d, sum(n::float) n from desk.settings, jsonb_each_text(value) x(d, n) where key in ('transfer','transfer_site') group by d`,
       sql<{ value: { did: string; handle: string }[] }[]>`select value from desk.settings where key = 'bluesky_accounts'`,
       loadTrials(sql, now),
     ]),
     testing = tests.find((t) => t.status === "sealed"),
-    days = Object.entries(moved?.value ?? {}).sort(([a], [b]) => (a < b ? 1 : -1)),
+    days = moved.map((r) => [r.d, r.n] as const).sort(([a], [b]) => (a < b ? 1 : -1)),
     // The first and last days are usually partial, so a full day in between is the fairer rate.
     full = days.slice(1, -1).slice(0, 7),
     rate = (full.length ? full : days).reduce((n, [, b]) => n + Number(b), 0) / Math.max(1, (full.length ? full : days).length),
@@ -216,7 +218,7 @@ export default async function Settings() {
               [
                 "Database transfer",
                 days.length
-                  ? `${(Number(days[0]![1]) / 1e6).toFixed(0)} MB today, about ${((rate * 30) / 1e9).toFixed(1)} GB a month at this rate. ${nearby ? "The database is on this computer, so none of it is billed" : "Compare this with your database plan's monthly limit"}`
+                  ? `${(Number(days[0]![1]) / 1e6).toFixed(0)} MB today, about ${((rate * 30) / 1e9).toFixed(1)} GB a month at this rate. ${nearby && !e.SITE_DATABASE_URL ? "The database is on this computer, so none of it is billed" : nearby ? "This is only the website's copy. The main database is on this computer" : "Compare this with your database plan's monthly limit"}`
                   : "Not measured yet",
               ],
               ["Local model", MODEL],

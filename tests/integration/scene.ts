@@ -25,7 +25,7 @@ export const bar = (symbol: string, start: Date, c: number, range: number, volum
 });
 /** One company priced so the specification's worked example holds: P = $50, N = 4%, prior swing high $54. */
 export async function scene() {
-  const { sql, drop, url } = await testDatabase();
+  const { sql, drop, url, owner } = await testDatabase();
   const quote = (symbol: string, bid: number, ask: number, when: Date) =>
     applyBatch(sql, { quotes: [{ symbol, feed: "iex", bid, ask, last: null, at: when }], records: 1, bytes: 0 }, when);
   const halts = (when: Date) =>
@@ -96,5 +96,5 @@ export async function scene() {
       at(10, 51),
     )
   ).map(String) as [string];
-  return { sql, drop, url, cfg, event, quote, halts, step, pos };
+  return { sql, drop, url, owner, cfg, event, quote, halts, step, pos };
 }

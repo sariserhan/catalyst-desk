@@ -5,11 +5,11 @@ import { applyBatch } from "@/engine/apply";
 import { ingestDocuments, MATCHING, recheckMatches } from "@/engine/ingest";
 import { ProviderError, type Fetcher } from "@/providers/http";
 import { registerSources, tick } from "@/runner/tick";
-import { recordTransfer, type Db } from "@/server/db";
+import { connect, recordTransfer, type Db } from "@/server/db";
 import { envSchema } from "@/server/env";
 import { testDatabase } from "./db";
 /** Faults found on the first day of live collection. */
-let sql: Db, drop: () => Promise<void>;
+let sql: Db, drop: () => Promise<void>, url: string;
 const NOW = etInstant("2026-12-24", 12, 45),
   later = (min: number) => new Date(+NOW + min * 60_000),
   fx = (f: string) => readFileSync(`tests/fixtures/${f}`, "utf8"),
@@ -62,7 +62,7 @@ const run = (now: Date, only?: string[]) =>
     only,
   });
 beforeAll(async () => {
-  ({ sql, drop } = await testDatabase());
+  ({ sql, drop, url } = await testDatabase());
 }, 60_000);
 afterAll(() => drop?.());
 it("asks for the SEC list again soon when it arrives before the company directory", async () => {
@@ -223,14 +223,18 @@ it("moves a second share class, and what was written about it, to one issuer", a
     (await sql`select norm from desk.aliases where issuer_id = ${a!.issuer_id} and kind = 'symbol' and valid_to is null order by 1`).map((r) => r.norm),
   ).toEqual(["exa", "exak"]);
 });
-it("adds up what the database sent", async () => {
+it("adds up what a hosted database sent, and leaves out one on this computer", async () => {
+  await sql`select repeat('x', 300000) big`;
   await recordTransfer(sql, NOW);
-  const read = async () => Number((await sql`select value->>'2026-12-24' n from desk.settings where key = 'transfer'`)[0]!.n),
-    first = await read();
-  await sql`select repeat('x', 500000) big`;
+  const read = async () => Number((await sql`select value->>'2026-12-24' n from desk.settings where key = 'transfer'`)[0]?.n ?? 0);
+  expect(await read()).toBe(0);
+  // A second, lasting connection stands in for the hosted one.
+  const other = connect(url, 1, false, true);
+  await other`select repeat('x', 500000) big`;
   await recordTransfer(sql, NOW);
-  expect((await read()) - first).toBeGreaterThan(499_999);
-  expect((await read()) - first).toBeLessThan(700_000);
+  await other.end();
+  expect(await read()).toBeGreaterThan(499_999);
+  expect(await read()).toBeLessThan(700_000);
 });
 it("keeps a quote stamped after the pass began, and uses it in the same pass", async () => {
   const open = etInstant("2026-12-28", 10, 0),
